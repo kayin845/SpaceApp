@@ -1,0 +1,109 @@
+# Space App: databases only (no API, workers or frontend yet).
+# Usage:
+#   cp .env.example .env      # then set MONGO_ROOT_PASSWORD
+#   docker compose up -d
+#   docker compose ps         # wait until mongodb, cassandra and dgraph-alpha show "healthy"
+#
+# Ports are bound to 127.0.0.1 so the databases are reachable from your machine only.
+
+name: space-app
+
+services:
+  # ---------------------------------------------------------------- MongoDB
+  mongodb:
+    image: mongo:${MONGO_VERSION:-8.0}
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USER:-root}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?Set MONGO_ROOT_PASSWORD in .env}
+      MONGO_INITDB_DATABASE: ${MONGO_DB:-space_app}
+    ports:
+      - "127.0.0.1:27017:27017"
+    volumes:
+      - mongo_data:/data/db
+      # Later: collections, validators and indexes. *.js files here run once, on the first start only.
+      # - ./db/mongodb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  # -------------------------------------------------------------- Cassandra
+  cassandra:
+    image: cassandra:${CASSANDRA_VERSION:-5.0}
+    restart: unless-stopped
+    environment:
+      CASSANDRA_CLUSTER_NAME: space-app
+      CASSANDRA_DC: dc1
+      CASSANDRA_ENDPOINT_SNITCH: GossipingPropertyFileSnitch
+      # Keep the JVM small enough for a laptop. Set both or neither.
+      MAX_HEAP_SIZE: ${CASSANDRA_MAX_HEAP:-1G}
+      HEAP_NEWSIZE: ${CASSANDRA_HEAP_NEW:-256M}
+    ports:
+      - "127.0.0.1:9042:9042"
+    volumes:
+      - cassandra_data:/var/lib/cassandra
+    healthcheck:
+      test: ["CMD-SHELL", "cqlsh -e 'DESCRIBE KEYSPACES' > /dev/null 2>&1"]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+      start_period: 90s   # Cassandra is slow to boot; 1-2 minutes is normal
+
+  # ----------------------------------------------------------------- Dgraph
+  # Dgraph runs as two processes: Zero (cluster coordinator) and Alpha (data + queries).
+  dgraph-zero:
+    image: dgraph/dgraph:${DGRAPH_VERSION:-v25.2.0}
+    restart: unless-stopped
+    command: dgraph zero --my=dgraph-zero:5080
+    volumes:
+      - dgraph_zero:/dgraph
+
+  dgraph-alpha:
+    image: dgraph/dgraph:${DGRAPH_VERSION:-v25.2.0}
+    restart: unless-stopped
+    # whitelist lets the host run admin operations (schema changes, drop all).
+    # Safe here only because the ports below are bound to 127.0.0.1.
+    command: dgraph alpha --my=dgraph-alpha:7080 --zero=dgraph-zero:5080 --security "whitelist=0.0.0.0/0"
+    depends_on:
+      - dgraph-zero
+    ports:
+      - "127.0.0.1:8080:8080"   # HTTP: queries, mutations, /alter, /health
+      - "127.0.0.1:9080:9080"   # gRPC: used by the pydgraph client
+    volumes:
+      - dgraph_alpha:/dgraph
+    healthcheck:
+      test: ["CMD", "curl", "-fs", "http://localhost:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  # Optional web UI for Dgraph. Start with: docker compose --profile tools up -d
+  # Then open http://localhost:8001 and connect to http://localhost:8080
+  ratel:
+    image: dgraph/ratel:latest
+    profiles: ["tools"]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8001:8000"
+
+  # --------------------------------------------------------------- ChromaDB
+  chromadb:
+    image: chromadb/chroma:${CHROMA_VERSION:-1.5.8}
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - chroma_data:/data
+    # No healthcheck: the image does not ship curl. Check from the host with
+    #   curl http://localhost:8000/api/v2/heartbeat
+
+volumes:
+  mongo_data:
+  cassandra_data:
+  dgraph_zero:
+  dgraph_alpha:
+  chroma_data:

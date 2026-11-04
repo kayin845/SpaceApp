@@ -1,0 +1,66 @@
+"""Settings, read from environment variables."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from urllib.parse import quote_plus
+
+from dotenv import load_dotenv
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+load_dotenv(REPO_ROOT / ".env")
+
+
+def _default_mongo_uri() -> str:
+    user = quote_plus(os.environ.get("MONGO_ROOT_USER", "root"))
+    password = quote_plus(os.environ.get("MONGO_ROOT_PASSWORD", "change-me"))
+    host = os.environ.get("MONGO_HOST", "localhost")
+    port = os.environ.get("MONGO_PORT", "27017")
+    return f"mongodb://{user}:{password}@{host}:{port}/?authSource=admin"
+
+
+@dataclass
+class Settings:
+    mongo_uri: str = field(
+        default_factory=lambda: os.environ.get("MONGO_URI") or _default_mongo_uri()
+    )
+    mongo_db: str = field(
+        default_factory=lambda: os.environ.get("MONGO_DB", "space_app")
+    )
+
+    # Launch Library 2. Free tier: 15 requests/hour, so one ingestion run makes only 2 requests.
+    ll2_base: str = field(
+        default_factory=lambda: os.environ.get(
+            "LL2_BASE", "https://ll.thespacedevs.com/2.3.0"
+        )
+    )
+    ll2_limit: int = field(
+        default_factory=lambda: int(os.environ.get("LL2_LIMIT", "100"))
+    )
+    ll2_cache_seconds: int = 3600
+
+    # CelesTrak. Data updates every 2 hours and only one download per update is allowed.
+    celestrak_base: str = field(
+        default_factory=lambda: os.environ.get(
+            "CELESTRAK_BASE", "https://celestrak.org"
+        )
+    )
+    celestrak_groups: list[str] = field(
+        default_factory=lambda: [
+            g.strip()
+            for g in os.environ.get(
+                "CELESTRAK_GROUPS", "stations,gps-ops,weather,resource"
+            ).split(",")
+            if g.strip()
+        ]
+    )
+    celestrak_cache_seconds: int = 2 * 3600
+
+    snapshot_dir: Path = field(
+        default_factory=lambda: Path(
+            os.environ.get("SNAPSHOT_DIR", REPO_ROOT / "data" / "snapshots")
+        )
+    )
+    user_agent: str = "space-app-student-project (NoSQL course)"
