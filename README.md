@@ -31,7 +31,7 @@ Other options: `--skip-ll2`, `--skip-celestrak`, `-v` (verbose).
 ## What ingestion writes
 
 | Collection | From | Notes |
-|---|---|---|
+| --- | --- | --- |
 | `launches` | LL2 upcoming + previous | Extended references to provider, rocket and pad; `deployed_norad_ids` computed |
 | `agencies` | LL2 providers and manufacturers | Polymorphic `roles`; computed `stats`; subset `recent_launches` (5) |
 | `rockets` | LL2 launcher configurations | Extended reference to manufacturer; computed `stats`; subset `recent_launches` |
@@ -39,14 +39,6 @@ Other options: `--skip-ll2`, `--skip-celestrak`, `-v` (verbose).
 | `satellites` | CelesTrak SATCAT + GP | Computed `orbit.class`; `launch` extended reference when matched |
 
 All writes are upserts by `_id`, so running ingestion again updates documents instead of duplicating them.
-
-## Tests
-
-```bash
-cd backend && pytest
-```
-
-The tests run the whole ingestion against hand-made snapshots in `backend/tests/fixtures/` and an in-memory MongoDB (mongomock), so they need neither Docker nor the network.
 
 ## Layout
 
