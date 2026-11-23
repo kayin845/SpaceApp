@@ -107,7 +107,7 @@ data/snapshots/                     raw API responses (gitignored)
 
 | | |
 | --- | --- |
-| Create | `stores/cassandra.py` — session, keyspace, the four tables of §7.2.3 |
+| Create | `stores/cassandra.py` — session, keyspace, the four tables |
 | Create | `workers/propagate.py` — SGP4 from the latest elements, writes positions and passes |
 | Create | `queries/tracking.py` — ground track, current position, element history, passes |
 | Modify | `workers/ingest.py` → `ingest_celestrak`, insert a row per element set |
@@ -123,15 +123,13 @@ row to Cassandra instead of discarding it.
 
 ### 2. Dgraph  relationships
 
-| | |
-| --- | --- |
-| Create | `stores/dgraph.py` — client and the schema of §7.3.2 |
+
+| Create | `stores/dgraph.py` — client and the schema  |
 | Create | `workers/graph_sync.py` — upsert nodes and edges from MongoDB, keyed by `xid` |
 | Create | `queries/graph.py` — neighbourhood, shortest path, satellites carried by a rocket |
 | Create | `templates/graph.html` and a Cytoscape.js file in `static/` |
-| Modify | `workers/seed.py` → step 5 |
+| Modify | `workers/seed.py` - Add dummy data |
 | Modify | `templates/satellite.html`, add the follow button |
-| Add deps | `pydgraph` |
 
 Every edge already exists in MongoDB: `launches.provider` gives `conducts`, `launches.rocket`
 gives `uses_rocket`, `launches.deployed_norad_ids` gives `deploys`, `satellites.constellation`
@@ -142,7 +140,7 @@ node's `xid` to the MongoDB `_id`.
 
 | | |
 | --- | --- |
-| Create | `stores/chroma.py` — client and the three collections of §7.4.4 |
+| Create | `stores/chroma.py` — client and the three collections|
 | Create | `workers/index_sync.py` — chunk descriptions, generate fact sheets, embed |
 | Create | `queries/ask.py` — similarity search, prompt the model, answers with citations |
 | Create | an `/ask` route and template |
