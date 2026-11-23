@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block title %}{{ agency.name }} · Space App{% endblock %}
+{% block content %}
+{% set stats = agency.stats or {} %}
+<h1>{{ agency.name }}{% if agency.abbrev %} <span class="muted">({{ agency.abbrev }})</span>{% endif %}</h1>
+<p class="sub">
+  {{ agency.type or "unknown type" }}
+  {%- if agency.country_code %} · {{ agency.country_code }}{% endif %}
+  {%- if agency.roles %} · {{ agency.roles | join(", ") }}{% endif %}
+</p>
+
+<p class="prose">{{ agency.description or "No description" }}</p>
+
+{% if stats %}
+  <h2>Launch statistics</h2>
+  <div class="tiles">
+    <div class="tile"><div class="label">Launches</div><div class="value">{{ stats.total_launches }}</div></div>
+    <div class="tile"><div class="label">Successes</div><div class="value">{{ stats.successes }}</div></div>
+    <div class="tile"><div class="label">First</div><div class="value" style="font-size:16px">{{ stats.first_launch.strftime("%Y-%m-%d") if stats.first_launch else "—" }}</div></div>
+    <div class="tile"><div class="label">Latest</div><div class="value" style="font-size:16px">{{ stats.last_launch.strftime("%Y-%m-%d") if stats.last_launch else "—" }}</div></div>
+  </div>
+
+  <h2>Five most recent launches</h2>
+  <div class="scroll">
+    <table>
+      <thead><tr><th>Date (UTC)</th><th>Launch</th></tr></thead>
+      <tbody>
+      {% for l in agency.recent_launches %}
+        <tr>
+          <td>{{ l.net.strftime("%Y-%m-%d %H:%M") if l.net else "TBD" }}</td>
+          <td><a href="/launches/{{ l._id }}">{{ l.name }}</a></td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p style="margin-top:14px"><a href="/launches?provider={{ agency._id }}">All launches by this provider →</a></p>
+{% else %}
+  <h2>Rockets built</h2>
+  <p class="muted">This agency is a manufacturer only, so it has no launch statistics.</p>
+  {% if agency.rockets_built %}
+    <div class="scroll">
+      <table>
+        <thead><tr><th>Rocket</th><th>Family</th><th>Variant</th><th>Reusable</th></tr></thead>
+        <tbody>
+        {% for r in agency.rockets_built %}
+          <tr>
+            <td>{{ r.name }}</td>
+            <td>{{ r.family or "—" }}</td>
+            <td>{{ r.variant or "—" }}</td>
+            <td>{{ "yes" if r.reusable else "no" }}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <p class="empty">No rockets recorded.</p>
+  {% endif %}
+{% endif %}
+{% endblock %}

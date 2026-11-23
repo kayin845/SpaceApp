@@ -1,0 +1,28 @@
+{% if message %}
+  <p class="empty">{{ message }}</p>
+{% elif results %}
+  <p class="muted">{{ results | length }} satellites</p>
+  <div class="scroll">
+    <table>
+      <thead>
+        <tr><th class="num">NORAD</th><th>Name</th><th>Owner</th><th>Constellation</th><th>Orbit class</th><th>Status</th></tr>
+      </thead>
+      <tbody>
+      {% for s in results %}
+        <tr>
+          <td class="num">{{ s.norad_id }}</td>
+          <td><a href="/satellites/{{ s._id }}">{{ s.name }}</a></td>
+          <td>{{ s.owner or "—" }}</td>
+          <td>{{ s.constellation or "—" }}</td>
+          <td>{{ s.orbit.class if s.orbit and s.orbit.class else "—" }}</td>
+          <td>{{ s.status or "—" }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+{% elif searched %}
+  <p class="empty">No satellites found.</p>
+{% else %}
+  <p class="empty">Type a name or pick a constellation to search.</p>
+{% endif %}

@@ -1,14 +1,15 @@
-"""CelesTrak"""
+"""CelesTrak: SATCAT records and GP orbital elements to  satellites documents."""
 
 from __future__ import annotations
 
+import math
+import re
 from datetime import datetime, timezone
 from typing import Any
 
 from ..config import Settings
 from .http_cache import fetch_json
 
-# readable status
 STATUS = {
     "+": "operational",
     "-": "nonoperational",
@@ -29,6 +30,15 @@ CONSTELLATIONS = {
     "iridium-NEXT": "Iridium NEXT",
     "planet": "Planet",
 }
+# Only real constellations are mapped. Purpose groups such as "weather" keep
+# constellation = None and are told apart by `source_groups`.
+
+# Earth gravitational parameter (km^3/s^2) and equatorial radius (km)
+MU_EARTH = 398_600.4418
+R_EARTH = 6_378.137
+
+# "1998-067A" goes to "1998-067"
+_DESIGNATOR = re.compile(r"^\s*(\d{4}-\d{3})")
 
 
 def fetch_satcat(settings: Settings, group: str, offline: bool) -> list[dict]:
@@ -53,6 +63,14 @@ def fetch_gp(settings: Settings, group: str, offline: bool) -> list[dict]:
     )
 
 
+# ---------------------------------------------------------------- small helpers
+def _float(x: Any) -> float | None:
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return None
+
+
 # This is completely neccessary!! I found a lot of weird bugs without this
 def _date(s: str | None) -> datetime | None:
     if not s:
@@ -65,6 +83,24 @@ def parse_epoch(s: str | None) -> datetime | None:
         return None
     dt = datetime.fromisoformat(s.replace("Z", ""))
     return dt.replace(tzinfo=timezone.utc)
+
+
+def launch_part(intl_designator: str | None) -> str | None:
+    """The launch designator shared by every object of one launch."""
+    if not intl_designator:
+        return None
+    m = _DESIGNATOR.match(intl_designator)
+    return m.group(1) if m else None
+
+
+def mean_altitude_km(mean_motion_rev_per_day: float | None) -> float | None:
+    """Semi-major axis from Kepler's third law, minus the Earth radius."""
+    n = _float(mean_motion_rev_per_day)
+    if not n or n <= 0:
+        return None
+    n_rad_s = n * 2 * math.pi / 86_400
+    semi_major_km = (MU_EARTH / n_rad_s**2) ** (1 / 3)
+    return round(semi_major_km - R_EARTH, 3)
 
 
 def orbit_class(apogee: float | None, perigee: float | None) -> str | None:
@@ -83,6 +119,7 @@ def orbit_class(apogee: float | None, perigee: float | None) -> str | None:
     return "HEO"
 
 
+# ---------------------------------------------------------------- mapping
 def map_satcat(rec: dict, group: str) -> dict:
     norad = int(rec["NORAD_CAT_ID"])
     apogee, perigee = _float(rec.get("APOGEE")), _float(rec.get("PERIGEE"))
@@ -90,6 +127,7 @@ def map_satcat(rec: dict, group: str) -> dict:
         "_id": f"sat_{norad}",
         "norad_id": norad,
         "intl_designator": rec.get("OBJECT_ID"),
+        "launch_designator": launch_part(rec.get("OBJECT_ID")),
         "name": rec.get("OBJECT_NAME"),
         "object_type": rec.get("OBJECT_TYPE"),
         "owner": rec.get("OWNER"),
@@ -99,6 +137,7 @@ def map_satcat(rec: dict, group: str) -> dict:
         "launch_date": _date(rec.get("LAUNCH_DATE")),
         "decay_date": _date(rec.get("DECAY_DATE")),
         "orbit": {
+            # no orbit figures means no class
             "class": orbit_class(apogee, perigee),
             "inclination_deg": _float(rec.get("INCLINATION")),
             "period_min": _float(rec.get("PERIOD")),
@@ -106,5 +145,21 @@ def map_satcat(rec: dict, group: str) -> dict:
             "perigee_km": perigee,
         },
         "constellation": CONSTELLATIONS.get(group),
+        "source_groups": [group],
         "tracked": True,
+    }
+
+
+def map_elements(rec: dict) -> dict:
+    """Summary of the latest element set (7.1.1). The full history belongs in Cassandra."""
+    mean_motion = _float(rec.get("MEAN_MOTION"))
+    return {
+        "epoch": parse_epoch(rec.get("EPOCH")),
+        "mean_motion_rev_per_day": mean_motion,
+        "mean_altitude_km": mean_altitude_km(mean_motion),
+        "eccentricity": _float(rec.get("ECCENTRICITY")),
+        "inclination_deg": _float(rec.get("INCLINATION")),
+        "ra_of_asc_node_deg": _float(rec.get("RA_OF_ASC_NODE")),
+        "arg_of_pericenter_deg": _float(rec.get("ARG_OF_PERICENTER")),
+        "rev_at_epoch": _float(rec.get("REV_AT_EPOCH")),
     }

@@ -1,10 +1,5 @@
-# Space App: databases only (no API, workers or frontend yet).
-# Usage:
-#   cp .env.example .env      # then set MONGO_ROOT_PASSWORD
-#   docker compose up -d
-#   docker compose ps         # wait until mongodb, cassandra and dgraph-alpha show "healthy"
+# Script that runs the four databases.
 #
-# Ports are bound to 127.0.0.1 so the databases are reachable from your machine only.
 
 name: space-app
 
@@ -21,8 +16,6 @@ services:
       - "127.0.0.1:27017:27017"
     volumes:
       - mongo_data:/data/db
-      # Later: collections, validators and indexes. *.js files here run once, on the first start only.
-      # - ./db/mongodb:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
       interval: 10s
@@ -38,7 +31,6 @@ services:
       CASSANDRA_CLUSTER_NAME: space-app
       CASSANDRA_DC: dc1
       CASSANDRA_ENDPOINT_SNITCH: GossipingPropertyFileSnitch
-      # Keep the JVM small enough for a laptop. Set both or neither.
       MAX_HEAP_SIZE: ${CASSANDRA_MAX_HEAP:-1G}
       HEAP_NEWSIZE: ${CASSANDRA_HEAP_NEW:-256M}
     ports:
@@ -50,10 +42,9 @@ services:
       interval: 15s
       timeout: 10s
       retries: 20
-      start_period: 90s   # Cassandra is slow to boot; 1-2 minutes is normal
+      start_period: 90s   
 
   # ----------------------------------------------------------------- Dgraph
-  # Dgraph runs as two processes: Zero (cluster coordinator) and Alpha (data + queries).
   dgraph-zero:
     image: dgraph/dgraph:${DGRAPH_VERSION:-v25.2.0}
     restart: unless-stopped
@@ -64,8 +55,6 @@ services:
   dgraph-alpha:
     image: dgraph/dgraph:${DGRAPH_VERSION:-v25.2.0}
     restart: unless-stopped
-    # whitelist lets the host run admin operations (schema changes, drop all).
-    # Safe here only because the ports below are bound to 127.0.0.1.
     command: dgraph alpha --my=dgraph-alpha:7080 --zero=dgraph-zero:5080 --security "whitelist=0.0.0.0/0"
     depends_on:
       - dgraph-zero
@@ -81,8 +70,6 @@ services:
       retries: 10
       start_period: 20s
 
-  # Optional web UI for Dgraph. Start with: docker compose --profile tools up -d
-  # Then open http://localhost:8001 and connect to http://localhost:8080
   ratel:
     image: dgraph/ratel:latest
     profiles: ["tools"]
@@ -98,8 +85,56 @@ services:
       - "127.0.0.1:8000:8000"
     volumes:
       - chroma_data:/data
-    # No healthcheck: the image does not ship curl. Check from the host with
-    #   curl http://localhost:8000/api/v2/heartbeat
+
+  # ------------------------------------------------------------- seeder
+    # Creates the indexes, ingests, and seeds the demo users.
+  # Snapshots land in, so the next run reuses them instead of
+  # calling the APIs again.
+  seeder:
+    build:
+      context: ./backend
+    image: space-app-backend
+    restart: "no"
+    command: ["python", "-m", "space_app.workers.seed", "--online"]
+    environment:
+      MONGO_HOST: mongodb
+      MONGO_PORT: "27017"
+      MONGO_ROOT_USER: ${MONGO_ROOT_USER:-root}
+      MONGO_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?Set MONGO_ROOT_PASSWORD in .env}
+      MONGO_DB: ${MONGO_DB:-space_app}
+      SNAPSHOT_DIR: /data/snapshots
+      LL2_BASE: ${LL2_BASE:-https://ll.thespacedevs.com/2.3.0}
+      LL2_LIMIT: ${LL2_LIMIT:-100}
+      CELESTRAK_GROUPS: ${CELESTRAK_GROUPS:-stations,gps-ops,weather,resource,oneweb}
+    volumes:
+      - ./data/snapshots:/data/snapshots
+    depends_on:
+      mongodb:
+        condition: service_healthy
+
+  # ----------------------------------------------------------------- API
+  # Serves the pages and the JSON API
+  api:
+    build:
+      context: ./backend
+    image: space-app-backend
+    restart: unless-stopped
+    environment:
+      MONGO_HOST: mongodb
+      MONGO_PORT: "27017"
+      MONGO_ROOT_USER: ${MONGO_ROOT_USER:-root}
+      MONGO_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?Set MONGO_ROOT_PASSWORD in .env}
+      MONGO_DB: ${MONGO_DB:-space_app}
+      SNAPSHOT_DIR: /data/snapshots
+    ports:
+      - "127.0.0.1:8090:8000"
+    volumes:
+      - ./data/snapshots:/data/snapshots
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      seeder:
+        condition: service_completed_successfully
 
 volumes:
   mongo_data:

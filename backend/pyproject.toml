@@ -11,13 +11,14 @@ dependencies = [
     "pymongo>=4.8",
     "requests>=2.32",
     "python-dotenv>=1.0",
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "jinja2>=3.1",
+    "python-multipart>=0.0.9",
 ]
-
-[project.optional-dependencies]
-dev = ["pytest>=8", "mongomock>=4.1"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
-[tool.pytest.ini_options]
-testpaths = ["tests"]
+[tool.setuptools.package-data]
+"space_app.api" = ["templates/*.html", "static/*"]

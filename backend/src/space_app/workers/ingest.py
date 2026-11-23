@@ -1,15 +1,19 @@
-"""Ingestion worker: Launch Library 2 + CelesTrak -> MongoDB.
+"""Ingestion worker
 
-    python -m space_app.workers.ingest              # use the APIs (or fresh snapshots)
+
+    Basically, Launch the API ingestion from  Library 2 and  CelesTrak to  MongoDB and other DBs.
+
+
+    CLI use:
+    python -m space_app.workers.ingest              # use the APIs
     python -m space_app.workers.ingest --offline    # snapshots only, no network
-    python -m space_app.workers.ingest --skip-ll2   # CelesTrak only
 
-Steps
-  1. Launches (+ agencies, rockets, pads) from Launch Library 2.
-  2. Satellites from CelesTrak SATCAT, with the latest element-set epoch from GP.
-  3. Link satellites to launches (Extended Reference on satellites, deployed_norad_ids on launches).
-  4. Computed + Subset: stats and recent_launches on agencies and rockets.
-Every step is an upsert, so re-running never creates duplicates.
+Workflow:
+  1. Launches, and the agencies, rockets and pads they reference.
+  2. Satellites from SATCAT, with a summary of their latest element set.
+  3. Link satellites to launches by international designator.
+  4.stats and recent_launches on agencies and rockets.
+  5.  ingestion quality report, logged.
 """
 
 from __future__ import annotations
@@ -26,15 +30,15 @@ from pymongo.database import Database
 from ..config import Settings
 from ..sources import celestrak, ll2
 from ..sources.http_cache import SourceError
+from ..stores import pipelines
 from ..stores.mongo import ensure_indexes, get_db, upsert_many
 
 log = logging.getLogger("ingest")
-RECENT_LIMIT = 5
-SUCCESS_STATUSES = {"Success", "Launch Successful"}
 
 
 # ---------------------------------------------------------------- 1. Launch Library 2
 def ingest_ll2(settings: Settings, db: Database, offline: bool) -> dict:
+    """Launches plus every agency, rocket and pad they point at."""
     launches, rockets, pads, agencies = {}, {}, {}, {}
     roles: dict[str, set] = defaultdict(set)
     for kind in ll2.KINDS:
@@ -46,7 +50,6 @@ def ingest_ll2(settings: Settings, db: Database, offline: bool) -> dict:
             if m["pad"]:
                 pads[m["pad"]["_id"]] = m["pad"]
             for doc, role in m["agencies"]:
-                # keep the most complete version of an agency seen in this run
                 prev = agencies.get(doc["_id"], {})
                 agencies[doc["_id"]] = {
                     **prev,
@@ -63,28 +66,54 @@ def ingest_ll2(settings: Settings, db: Database, offline: bool) -> dict:
 
 # ---------------------------------------------------------------- 2. CelesTrak
 def ingest_celestrak(settings: Settings, db: Database, offline: bool) -> dict:
+    """One SATCAT record per satellite, upserted by _id."""
     satellites: dict[str, dict] = {}
     for group in settings.celestrak_groups:
-        records = celestrak.fetch_satcat(settings, group, offline)
-        epochs = {
-            int(r["NORAD_CAT_ID"]): celestrak.parse_epoch(r.get("EPOCH"))
-            for r in celestrak.fetch_gp(settings, group, offline)
+        try:
+            records = celestrak.fetch_satcat(settings, group, offline)
+            gp_records = celestrak.fetch_gp(settings, group, offline)
+        except SourceError as exc:
+            log.warning("group %s skipped: %s", group, exc)
+            continue
+        elements = {
+            int(r["NORAD_CAT_ID"]): celestrak.map_elements(r)
+            for r in gp_records
+            if r.get("NORAD_CAT_ID")
         }
         for rec in records:
             doc = celestrak.map_satcat(rec, group)
-            doc["latest_elements_epoch"] = epochs.get(doc["norad_id"])
+            latest = elements.get(doc["norad_id"])
+            if latest:
+                doc["latest_elements"] = latest
+                doc["latest_elements_epoch"] = latest["epoch"]
             prev = satellites.get(doc["_id"])
-            if prev and prev.get("constellation") and not doc.get("constellation"):
-                doc["constellation"] = prev[
-                    "constellation"
-                ]  # keep the constellation from an earlier group
+            if prev:
+                # the same object can appear in two groups
+                if prev.get("constellation") and not doc.get("constellation"):
+                    doc["constellation"] = prev["constellation"]
+                doc["source_groups"] = sorted(
+                    set(prev.get("source_groups", [])) | set(doc["source_groups"])
+                )
             satellites[doc["_id"]] = doc
-        log.info("group %s: %d satellites", group, len(records))
-    return {"satellites": upsert_many(db, "satellites", satellites.values())}
+        log.info(
+            "group %s: %d satellites, %d element sets",
+            group,
+            len(records),
+            len(elements),
+        )
+    if not satellites:
+        log.warning("no satellites ingested: every CelesTrak group failed or was empty")
+    # derived from the group each run, so leaving the tracked groups must clear it
+    return {
+        "satellites": upsert_many(
+            db, "satellites", satellites.values(), unset_none=["constellation"]
+        )
+    }
 
 
-# ---------------------------------------------------------------- 3. satellites <-> launches
+# ---------------------------------------------------------------- 3. satellites and launches
 def link_satellites(db: Database) -> dict:
+    """Match each satellite to the launch that put it in orbit."""
     by_designator, by_day = {}, defaultdict(list)
     for l in db.launches.find({}, {"name": 1, "net": 1, "launch_designator": 1}):
         if l.get("launch_designator"):
@@ -95,11 +124,14 @@ def link_satellites(db: Database) -> dict:
     sat_ops, deployed = [], defaultdict(list)
     matched = 0
     for s in db.satellites.find(
-        {}, {"intl_designator": 1, "launch_date": 1, "norad_id": 1}
+        {},
+        {"intl_designator": 1, "launch_designator": 1, "launch_date": 1, "norad_id": 1},
     ):
         launch = None
-        designator = (s.get("intl_designator") or "")[:8]  # "1998-067A" -> "1998-067"
-        if designator in by_designator:
+        designator = s.get("launch_designator") or celestrak.launch_part(
+            s.get("intl_designator")
+        )
+        if designator and designator in by_designator:
             launch = by_designator[designator]
         elif s.get("launch_date") and len(by_day.get(s["launch_date"].date(), [])) == 1:
             launch = by_day[s["launch_date"].date()][
@@ -113,6 +145,7 @@ def link_satellites(db: Database) -> dict:
                     {"_id": s["_id"]},
                     {
                         "$set": {
+                            # Extended Reference
                             "launch": {
                                 "_id": launch["_id"],
                                 "name": launch.get("name"),
@@ -124,6 +157,7 @@ def link_satellites(db: Database) -> dict:
                 )
             )
         else:
+            # no match removes any previous link
             sat_ops.append(
                 UpdateOne(
                     {"_id": s["_id"]},
@@ -133,6 +167,7 @@ def link_satellites(db: Database) -> dict:
     if sat_ops:
         db.satellites.bulk_write(sat_ops, ordered=False)
 
+    # rebuilt on every launch, so a stale list becomes empty
     launch_ops = [
         UpdateOne(
             {"_id": l["_id"]},
@@ -148,62 +183,37 @@ def link_satellites(db: Database) -> dict:
     }
 
 
-# ---------------------------------------------------------------- 4. stats + recent launches
-def compute_stats(db: Database) -> None:
-    now = datetime.now(timezone.utc)
-    for coll, key, with_first in (
-        ("agencies", "$provider._id", True),
-        ("rockets", "$rocket._id", False),
+# ---------------------------------------------------------------- 4. stats and  recent launches
+def compute_stats(db: Database, now: datetime | None = None) -> None:
+    """stats and the 5 newest launches merged into agencies and rockets."""
+    now = now or datetime.now(timezone.utc)
+    for name, pipeline in (
+        ("agencies", pipelines.agency_stats(now)),
+        ("rockets", pipelines.rocket_stats(now)),
     ):
-        pipeline = [
-            {"$match": {"net": {"$lte": now}, key[1:]: {"$ne": None}}},
-            {"$sort": {"net": -1}},
-            {
-                "$group": {
-                    "_id": key,
-                    "total_launches": {"$sum": 1},
-                    "successes": {
-                        "$sum": {
-                            "$cond": [
-                                {"$in": ["$status", list(SUCCESS_STATUSES)]},
-                                1,
-                                0,
-                            ]
-                        }
-                    },
-                    "first_launch": {"$min": "$net"},
-                    "last_launch": {"$max": "$net"},
-                    "recent": {
-                        "$push": {"_id": "$_id", "name": "$name", "net": "$net"}
-                    },
-                }
-            },
-        ]
-        ops = []
-        for g in db.launches.aggregate(pipeline):
-            stats = {
-                "total_launches": g["total_launches"],
-                "successes": g["successes"],
-                "last_launch": g["last_launch"],
-            }
-            if with_first:
-                stats["first_launch"] = g["first_launch"]
-            ops.append(
-                UpdateOne(
-                    {"_id": g["_id"]},
-                    {
-                        "$set": {
-                            "stats": stats,  # Computed
-                            "recent_launches": g["recent"][
-                                :RECENT_LIMIT
-                            ],  # Subset (already sorted newest first)
-                        }
-                    },
-                )
-            )
-        if ops:
-            db[coll].bulk_write(ops, ordered=False)
-        log.info("%s: stats updated for %d documents", coll, len(ops))
+        db.launches.aggregate(pipeline)  # $merge writes; the cursor returns nothing
+        log.info("%s: stats and recent_launches merged", name)
+
+
+# ---------------------------------------------------------------- 5. quality report
+def quality_report(db: Database) -> dict:
+    """match status, orbit classes and missing data."""
+    result = next(iter(db.satellites.aggregate(pipelines.ingestion_report())), {})
+    report = {
+        "by_match_status": {
+            (r["_id"] or "unknown"): r["n"] for r in result.get("by_match_status", [])
+        },
+        "by_orbit_class": {
+            (r["_id"] or "unknown"): r["n"] for r in result.get("by_orbit_class", [])
+        },
+        "missing_elements": next(
+            (r["n"] for r in result.get("missing_elements", [])), 0
+        ),
+    }
+    log.info("quality: match status %s", report["by_match_status"])
+    log.info("quality: orbit classes %s", report["by_orbit_class"])
+    log.info("quality: satellites without element set %s", report["missing_elements"])
+    return report
 
 
 # ---------------------------------------------------------------- entry point
@@ -222,6 +232,7 @@ def run(
         summary.update(ingest_celestrak(settings, db, offline))
     summary.update(link_satellites(db))
     compute_stats(db)
+    summary["quality"] = quality_report(db)
     return summary
 
 
@@ -234,12 +245,6 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="read saved snapshots only; no network requests",
     )
-    ap.add_argument(
-        "--skip-ll2", action="store_true", help="do not ingest Launch Library 2"
-    )
-    ap.add_argument(
-        "--skip-celestrak", action="store_true", help="do not ingest CelesTrak"
-    )
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args(argv)
     logging.basicConfig(
@@ -250,7 +255,7 @@ def main(argv: list[str] | None = None) -> int:
     settings = Settings()
     try:
         db = get_db(settings)
-    except Exception as exc:  # noqa: BLE001 - show a readable message instead of a traceback
+    except Exception as exc:
         log.error(
             "cannot connect to MongoDB at %s: %s",
             settings.mongo_uri.split("@")[-1],
@@ -263,6 +268,7 @@ def main(argv: list[str] | None = None) -> int:
     except SourceError as exc:
         log.error("%s", exc)
         return 2
+    # documents written per collection
     for k, v in summary.items():
         log.info("%-22s %s", k, v)
     return 0

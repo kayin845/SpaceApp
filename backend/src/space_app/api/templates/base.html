@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Space App{% endblock %}</title>
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="https://unpkg.com/htmx.org@2.0.4/dist/htmx.min.js"></script>
+  {% block head %}{% endblock %}
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="/">Space&nbsp;App</a>
+  <nav>
+    <a href="/launches">Launches</a>
+    <a href="/satellites">Satellites</a>
+    <a href="/pads">Pads</a>
+    <a href="/overview">Overview</a>
+  </nav>
+  <div class="who">
+    {% if user %}
+      <span class="signed-in">{{ user.display_name }}</span>
+      <form method="post" action="/signout"><button class="link">sign out</button></form>
+    {% else %}
+      <span class="muted">not signed in</span>
+    {% endif %}
+  </div>
+</header>
+
+<main>
+  {% block content %}{% endblock %}
+</main>
+
+<footer>
+  <span class="muted">MongoDB is the catalog of record. Cassandra, Dgraph and ChromaDB are not wired up yet.</span>
+</footer>
+</body>
+</html>

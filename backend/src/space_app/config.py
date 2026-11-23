@@ -1,4 +1,4 @@
-"""Settings, read from environment variables."""
+"""Settings"""
 
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ class Settings:
         default_factory=lambda: os.environ.get("MONGO_DB", "space_app")
     )
 
-    # Launch Library 2. Free tier: 15 requests/hour, so one ingestion run makes only 2 requests.
+    # Launch Library 2
     ll2_base: str = field(
         default_factory=lambda: os.environ.get(
             "LL2_BASE", "https://ll.thespacedevs.com/2.3.0"
@@ -41,7 +41,7 @@ class Settings:
     )
     ll2_cache_seconds: int = 3600
 
-    # CelesTrak. Data updates every 2 hours and only one download per update is allowed.
+    # CelesTrak
     celestrak_base: str = field(
         default_factory=lambda: os.environ.get(
             "CELESTRAK_BASE", "https://celestrak.org"
@@ -51,7 +51,7 @@ class Settings:
         default_factory=lambda: [
             g.strip()
             for g in os.environ.get(
-                "CELESTRAK_GROUPS", "stations,gps-ops,weather,resource"
+                "CELESTRAK_GROUPS", "stations,gps-ops,weather,resource,oneweb"
             ).split(",")
             if g.strip()
         ]
@@ -63,4 +63,4 @@ class Settings:
             os.environ.get("SNAPSHOT_DIR", REPO_ROOT / "data" / "snapshots")
         )
     )
-    user_agent: str = "space-app-student-project (NoSQL course)"
+    user_agent: str = "space-app"
