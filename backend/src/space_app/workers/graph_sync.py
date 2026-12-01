@@ -7,6 +7,8 @@ from datetime import timezone
 from pydgraph import DgraphClient
 from pymongo.database import Database
 
+from ..stores.mongo import constellation_id
+
 
 COLLECTION_TYPES = {
     "agencies": "Agency",
@@ -50,7 +52,7 @@ def _read_catalog(mongo_db: Database) -> tuple[dict, dict]:
         if name:
             constellation = constellations.get(name, {})
             constellation_xid = constellation.get(
-                "_id", f"constellation_{name.casefold().replace(' ', '_')}"
+                "_id", constellation_id(name)
             )
             nodes[constellation_xid] = {"dgraph.type": "Constellation", "name": name}
             operator_xid = (constellation.get("operator") or {}).get("_id")
