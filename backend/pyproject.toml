@@ -18,6 +18,14 @@ dependencies = [
     "python-multipart>=0.0.9",
 ]
 
+[project.optional-dependencies]
+chroma = [
+    "chromadb==1.5.8",
+    "sentence-transformers==5.1.2",
+    "transformers==4.57.3",
+    "torch==2.9.1",
+]
+
 [tool.setuptools.packages.find]
 where = ["src"]
 

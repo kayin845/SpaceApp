@@ -140,16 +140,41 @@ node's `xid` to the MongoDB `_id`.
 
 | | |
 | --- | --- |
-| Create | `stores/chroma.py` — client and the three collections|
-| Create | `workers/index_sync.py` — chunk descriptions, generate fact sheets, embed |
+| Available | `stores/chroma.py` — client, pinned model and two cosine collections |
+| Available | `workers/index_sync.py` — incrementally embed and index catalog descriptions |
+| Create | Fact-sheet generation and indexing |
 | Create | `queries/ask.py` — similarity search, prompt the model, answers with citations |
 | Create | an `/ask` route and template |
 | Modify | `workers/seed.py` → step 5 |
-| Add deps | `chromadb`, an embedding model, Ollama for the answer |
+| Add dependency | Ollama for the answer |
 
 `catalog_text` comes from `launches.mission.description` plus the agency and rocket
 descriptions, all already ingested. `fact_sheets` needs prose written from numbers — pipeline
 P5 in `stores/pipelines.py` already produces the per-constellation counts and averages for
 exactly that. Keep `mongo_id` in every chunk's metadata: that is what turns an answer into a
 link back to a catalog page.
+
+From the repo root, install the Chroma worker dependencies in a Python 3.12
+environment and start the Chroma service. Initialize the catalog collections
+and download the pinned embedding model to the local Hugging Face cache.
+
+```bash
+python -m pip install -e "./backend[chroma]"
+docker compose up -d chromadb
+python -m space_app.stores.chroma
+```
+
+Add `--offline` on later runs to use the cached model. The client defaults to
+`localhost:8000`. Override it with `CHROMA_HOST` and `CHROMA_PORT` as needed.
+
+After ingesting the MongoDB catalog, run the catalog text worker. Replay source
+snapshots with the updated ingestion code to populate rocket descriptions in
+an existing MongoDB catalog.
+
+```bash
+python -m space_app.workers.index_sync --offline
+```
+
+Run one indexing worker per catalog. Its summary reports changed, unchanged and
+deleted chunks.
 
