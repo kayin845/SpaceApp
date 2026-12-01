@@ -193,14 +193,18 @@ catalog. Retest it after loading real fact sheets.
 
 ### Ask the catalog
 
-With the catalog indexed and the embedding model cached, start Ollama and pull
-the configured model. Run the API from the Python environment that has the
-`chroma` extra installed.
+With the catalog indexed and the embedding model cached, start the optional
+Compose service and pull the configured model. Run the API from the Python
+environment that has the `chroma` extra installed.
 
 ```bash
-ollama pull qwen2.5:1.5b
+docker compose --profile ask up -d ollama
+docker compose exec ollama ollama pull qwen2.5:1.5b
 python -m uvicorn space_app.api.main:app --host 127.0.0.1 --port 8091
 ```
+
+The model pull shows progress in your terminal. Docker stores the model in the
+`ollama_models` volume, which survives `docker compose down`.
 
 Open `http://127.0.0.1:8091/ask` and ask about the objective of Artemis III. The
 JSON endpoint is `POST /api/ask` with a `question` field. Use `OLLAMA_URL` if
