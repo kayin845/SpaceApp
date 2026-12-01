@@ -210,7 +210,7 @@ Open `http://127.0.0.1:8091/ask` and ask about the objective of Artemis III. The
 JSON endpoint is `POST /api/ask` with a `question` field. Use `OLLAMA_URL` if
 Ollama is listening somewhere other than `http://localhost:11434`, or
 `OLLAMA_MODEL` to select another locally installed model. For the demo, run a
-question ahead of time to warm the embedding and language models.
+question ahead of time to warm the Chroma connection and both models.
 
 Ask uses available catalog passages today. The ISS acceptance question requires
 the real fact-sheet index for a direct answer.
