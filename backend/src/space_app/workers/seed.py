@@ -4,7 +4,7 @@ CLI tool:
 
     python -m space_app.workers.seed            # snapshots only
     python -m space_app.workers.seed --online   # allow API calls
-    python -m space_app.workers.seed --drop     # start from empty collections
+    python -m space_app.workers.seed --drop     # reset MongoDB collections and Dgraph data
 
 Steps, in the order of the use case:
   1. Check that every store is reachable.
@@ -20,17 +20,21 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+from urllib.parse import urlsplit
 
+import grpc
+from pydgraph import DgraphClient
+from pydgraph.errors import ConnectionError as DgraphConnectionError
 from pymongo.database import Database
 from pymongo.errors import PyMongoError
 
 from ..config import Settings
 from ..sources.http_cache import SourceError
-from ..stores.mongo import ensure_indexes, get_db, upsert_many
+from ..stores import dgraph, mongo
+from ..workers import graph_sync
 from . import ingest
 
 log = logging.getLogger("seed")
-
 # MongoDB collections
 COLLECTIONS = (
     "launches",
@@ -38,6 +42,7 @@ COLLECTIONS = (
     "agencies",
     "pads",
     "satellites",
+    "constellations",
     "users",
     "observations",
 )
@@ -97,7 +102,21 @@ def create_collections(db: Database) -> int:
 
 
 def seed_users(db: Database) -> int:
-    return upsert_many(db, "users", [dict(u) for u in DEMO_USERS])
+    return mongo.upsert_many(db, "users", [dict(u) for u in DEMO_USERS])
+
+
+def seed_constellation_operators(db: Database) -> None:
+    agency_id = "agency_eutelsat"
+    db.agencies.update_one(
+        {"_id": agency_id},
+        {"$setOnInsert": {"name": "Eutelsat"}, "$addToSet": {"roles": "operator"}},
+        upsert=True,
+    )
+    db.constellations.update_one(
+        {"_id": "constellation_oneweb"},
+        {"$set": {"name": "OneWeb", "operator": {"_id": agency_id}}},
+        upsert=True,
+    )
 
 
 def drop_collections(db: Database) -> None:
@@ -107,19 +126,28 @@ def drop_collections(db: Database) -> None:
 
 
 def run(
-    settings: Settings, db: Database, offline: bool = True, drop: bool = False
+    settings: Settings,
+    mongo_db: Database,
+    dgraph_client: DgraphClient,
+    offline: bool = True,
+    drop: bool = False,
 ) -> dict:
     if drop:
-        drop_collections(db)
+        dgraph_client.drop_data(timeout=30)
+        log.warning("dropped Dgraph data")
+        drop_collections(mongo_db)
 
     # step 2
-    created = create_collections(db)
-    indexes = ensure_indexes(db)
+    created = create_collections(mongo_db)
+    indexes = mongo.ensure_indexes(mongo_db)
 
     # step 3
-    summary = ingest.run(settings, db, offline=offline)
+    summary = ingest.run(settings, mongo_db, offline=offline)
 
-    users = seed_users(db)
+    seed_constellation_operators(mongo_db)
+    users = seed_users(mongo_db)
+    dgraph.apply_schema(dgraph_client)
+    graph_summary = graph_sync.run(mongo_db, dgraph_client)
 
     return {
         "mongodb": {
@@ -129,7 +157,7 @@ def run(
             **summary,
         },
         "cassandra": "Not yet",
-        "dgraph": "Not yet",
+        "dgraph": {"schema_applied": True, **graph_summary},
         "chromadb": "Not yet",
     }
 
@@ -146,7 +174,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--drop",
         action="store_true",
-        help="drop the collections first, for a clean rebuild",
+        help="drop the managed MongoDB collections and all Dgraph data first",
     )
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args(argv)
@@ -158,7 +186,7 @@ def main(argv: list[str] | None = None) -> int:
     settings = Settings()
     # step 1: stop and name the store that is not reachable
     try:
-        db = get_db(settings)
+        mongo_db = mongo.get_db(settings)
     except PyMongoError as exc:
         log.error(
             "MongoDB is not reachable at %s: %s",
@@ -168,8 +196,28 @@ def main(argv: list[str] | None = None) -> int:
         log.error("start it with: docker compose up -d mongodb")
         return 1
 
+    dgraph_client = None
     try:
-        summary = run(settings, db, offline=not args.online, drop=args.drop)
+        dgraph_client = dgraph.get_client(settings)
+        dgraph_client.check_version(timeout=5)
+    except ValueError:
+        log.error("Invalid DGRAPH_URI. Expected dgraph://host:port")
+        return 1
+    except grpc.RpcError as exc:
+        if dgraph_client is not None:
+            dgraph_client.close()
+        dgraph_address = urlsplit(settings.dgraph_uri).netloc.rsplit("@", 1)[-1]
+        log.error("Dgraph is not reachable at %s: %s", dgraph_address, exc.details())
+        log.error("start it with: docker compose up -d dgraph-alpha")
+        return 1
+
+    try:
+        summary = run(
+            settings, mongo_db, dgraph_client, offline=not args.online, drop=args.drop
+        )
+    except (grpc.RpcError, DgraphConnectionError) as exc:
+        log.error("Dgraph setup failed: %s", exc)
+        return 1
     except SourceError as exc:
         # a missing snapshot stops the run and names the file
         log.error("%s", exc)
@@ -177,6 +225,8 @@ def main(argv: list[str] | None = None) -> int:
             "run `python -m space_app.workers.ingest` once with network access first"
         )
         return 2
+    finally:
+        dgraph_client.close()
 
     # step 6
     print("\nSeed summary")

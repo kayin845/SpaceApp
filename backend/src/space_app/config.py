@@ -20,14 +20,26 @@ def _default_mongo_uri() -> str:
     port = os.environ.get("MONGO_PORT", "27017")
     return f"mongodb://{user}:{password}@{host}:{port}/?authSource=admin"
 
+def _default_dgraph_uri() -> str:
+    user = quote_plus(os.environ.get("DGRAPH_ROOT_USER", "root"))
+    password = quote_plus(os.environ.get("DGRAPH_ROOT_PASSWORD", "change-me"))
+    host = os.environ.get("DGRAPH_HOST", "localhost")
+    port = os.environ.get("DGRAPH_PORT", "9080")
+    return f"dgraph://{host}:{port}"
 
 @dataclass
 class Settings:
+    # Mongo
     mongo_uri: str = field(
         default_factory=lambda: os.environ.get("MONGO_URI") or _default_mongo_uri()
     )
     mongo_db: str = field(
         default_factory=lambda: os.environ.get("MONGO_DB", "space_app")
+    )
+
+    # Dgraph
+    dgraph_uri: str = field(
+        default_factory=lambda: os.environ.get("DGRAPH_URI") or _default_dgraph_uri()
     )
 
     # Launch Library 2

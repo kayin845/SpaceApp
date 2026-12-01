@@ -97,6 +97,7 @@ services:
     restart: "no"
     command: ["python", "-m", "space_app.workers.seed", "--online"]
     environment:
+      DGRAPH_HOST: dgraph-alpha
       MONGO_HOST: mongodb
       MONGO_PORT: "27017"
       MONGO_ROOT_USER: ${MONGO_ROOT_USER:-root}
@@ -110,6 +111,8 @@ services:
       - ./data/snapshots:/data/snapshots
     depends_on:
       mongodb:
+        condition: service_healthy
+      dgraph-alpha:
         condition: service_healthy
 
   # ----------------------------------------------------------------- API

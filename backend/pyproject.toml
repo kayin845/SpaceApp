@@ -9,6 +9,7 @@ description = "Space App backend: ingestion workers and API"
 requires-python = ">=3.11"
 dependencies = [
     "pymongo>=4.8",
+    "pydgraph",
     "requests>=2.32",
     "python-dotenv>=1.0",
     "fastapi>=0.115",
