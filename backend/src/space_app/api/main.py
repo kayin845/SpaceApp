@@ -15,7 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from ..queries.catalog import ValidationError
-from . import json_api, pages
+from . import json_api, pages, rockets
 
 HERE = Path(__file__).parent
 templates = Jinja2Templates(directory=str(HERE / "templates"))
@@ -30,6 +30,7 @@ def create_app() -> FastAPI:
     app.mount("/static", StaticFiles(directory=str(HERE / "static")), name="static")
     app.include_router(pages.router)
     app.include_router(json_api.router)
+    app.include_router(rockets.router)
 
     @app.exception_handler(ValidationError)
     async def _invalid_input(request: Request, exc: ValidationError):
