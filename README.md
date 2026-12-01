@@ -178,3 +178,16 @@ python -m space_app.workers.index_sync --offline
 Run one indexing worker per catalog. Its summary reports changed, unchanged and
 deleted chunks.
 
+Test Ask retrieval against the indexed data with the cached model.
+
+```bash
+python -m space_app.queries.retrieval --offline --entity-type rocket "Falcon 9 Block 5"
+```
+
+The command returns up to five distinct passages with distances and catalog IDs.
+Use `--orbit`, `--provider` or `--launch-year` to restrict the search. A question
+without qualifying passages returns the catalog-search message.
+
+The default maximum cosine distance is `0.44`, calibrated on the saved launch
+catalog. Retest it after loading real fact sheets.
+
