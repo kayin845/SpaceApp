@@ -6,13 +6,14 @@ import argparse
 import json
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
-
-from chromadb.api.models.Collection import Collection
-from chromadb.api.types import Where
-from sentence_transformers import SentenceTransformer
+from typing import TYPE_CHECKING
 
 from ..config import Settings
-from ..stores import chroma
+
+if TYPE_CHECKING:
+    from chromadb.api.models.Collection import Collection
+    from chromadb.api.types import Where
+    from sentence_transformers import SentenceTransformer
 
 PASSAGE_LIMIT = 5
 MAX_DISTANCE = 0.44
@@ -46,6 +47,8 @@ def rank_passages(
     question = question.strip()
     if not question:
         raise ValueError("Enter a question to search the catalog")
+
+    from ..stores import chroma
 
     embedding = chroma.embed_texts(model, [question])
     candidates = []
@@ -100,6 +103,8 @@ def retrieve(
 
 
 def main() -> None:
+    from ..stores import chroma
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("question")
     parser.add_argument("--offline", action="store_true", help="use the cached model only")

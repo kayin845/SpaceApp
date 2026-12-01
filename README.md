@@ -143,10 +143,10 @@ node's `xid` to the MongoDB `_id`.
 | Available | `stores/chroma.py` — client, pinned model and two cosine collections |
 | Available | `workers/index_sync.py` — incrementally embed and index catalog descriptions |
 | Create | Fact-sheet generation and indexing |
-| Create | `queries/ask.py` — similarity search, prompt the model, answers with citations |
-| Create | an `/ask` route and template |
+| Available | `queries/ask.py` — retrieve evidence and ask Ollama for a cited answer |
+| Available | `/ask` page and `POST /api/ask` |
 | Modify | `workers/seed.py` → step 5 |
-| Add dependency | Ollama for the answer |
+| Runtime | Ollama for answer generation |
 
 `catalog_text` comes from `launches.mission.description` plus the agency and rocket
 descriptions, all already ingested. `fact_sheets` needs prose written from numbers — pipeline
@@ -190,4 +190,24 @@ without qualifying passages returns the catalog-search message.
 
 The default maximum cosine distance is `0.44`, calibrated on the saved launch
 catalog. Retest it after loading real fact sheets.
+
+### Ask the catalog
+
+With the catalog indexed and the embedding model cached, start Ollama and pull
+the configured model. Run the API from the Python environment that has the
+`chroma` extra installed.
+
+```bash
+ollama pull qwen2.5:1.5b
+python -m uvicorn space_app.api.main:app --host 127.0.0.1 --port 8091
+```
+
+Open `http://127.0.0.1:8091/ask` and ask about the objective of Artemis III. The
+JSON endpoint is `POST /api/ask` with a `question` field. Use `OLLAMA_URL` if
+Ollama is listening somewhere other than `http://localhost:11434`, or
+`OLLAMA_MODEL` to select another locally installed model. For the demo, run a
+question ahead of time to warm the embedding and language models.
+
+Ask uses available catalog passages today. The ISS acceptance question requires
+the real fact-sheet index for a direct answer.
 

@@ -53,6 +53,9 @@ def create_app() -> FastAPI:
             status_code=404,
         )
 
+    from .ask import router as ask_router
+
+    app.include_router(ask_router)
     return app
 
 

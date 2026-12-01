@@ -44,6 +44,12 @@ class Settings:
 
     chroma_host: str = field(default_factory=lambda: os.environ.get("CHROMA_HOST", "localhost"))
     chroma_port: int = field(default_factory=lambda: int(os.environ.get("CHROMA_PORT", "8000")))
+    ollama_url: str = field(
+        default_factory=lambda: os.environ.get("OLLAMA_URL", "http://localhost:11434")
+    )
+    ollama_model: str = field(
+        default_factory=lambda: os.environ.get("OLLAMA_MODEL", "qwen2.5:1.5b")
+    )
 
     # Launch Library 2
     ll2_base: str = field(
