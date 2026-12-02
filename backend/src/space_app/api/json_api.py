@@ -3,18 +3,96 @@ so the pages and any other client go through the same functions."""
 
 from __future__ import annotations
 
+import asyncio
+import logging
+from collections.abc import Callable
+from contextlib import closing
+
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import JSONResponse
+from pymongo import MongoClient
 from pymongo.database import Database
 
+from ..config import Settings
 from ..queries import catalog
+from ..stores import dgraph
 from .deps import get_database
 
 router = APIRouter(prefix="/api", tags=["catalog"])
+log = logging.getLogger(__name__)
+HEALTH_TIMEOUT = 2.0
+
+
+def _mongo_collections(settings: Settings) -> list[str]:
+    with MongoClient(settings.mongo_uri, timeoutMS=int(HEALTH_TIMEOUT * 1000)) as client:
+        return sorted(client[settings.mongo_db].list_collection_names())
+
+
+def _check_cassandra(settings: Settings) -> bool:
+    from cassandra.cluster import Cluster
+
+    with Cluster(
+        [settings.cassandra_host],
+        port=settings.cassandra_port,
+        connect_timeout=HEALTH_TIMEOUT,
+        control_connection_timeout=HEALTH_TIMEOUT,
+        schema_metadata_enabled=False,
+        token_metadata_enabled=False,
+    ) as cluster:
+        session = cluster.connect()
+        session.execute("SELECT release_version FROM system.local", timeout=HEALTH_TIMEOUT)
+    return True
+
+
+def _check_dgraph(settings: Settings) -> bool:
+    with closing(dgraph.get_client(settings)) as client:
+        client.check_version(timeout=HEALTH_TIMEOUT)
+    return True
+
+
+def _check_chroma(settings: Settings) -> bool:
+    url = httpx.URL(
+        scheme="http", host=settings.chroma_host, port=settings.chroma_port, path="/api/v2/heartbeat"
+    )
+    httpx.get(url, timeout=HEALTH_TIMEOUT, trust_env=False).raise_for_status()
+    return True
+
+
+async def _probe(
+    store: str, check: Callable[[Settings], list[str] | bool], settings: Settings
+) -> list[str] | bool | None:
+    try:
+        return await asyncio.wait_for(asyncio.to_thread(check, settings), timeout=5)
+    except Exception as exc:
+        log.warning("Health check failed for %s (%s)", store, type(exc).__name__)
+        return None
 
 
 @router.get("/health")
-def health(db: Database = Depends(get_database)) -> dict:
-    return {"status": "ok", "collections": sorted(db.list_collection_names())}
+async def health() -> JSONResponse:
+    settings = Settings()
+    checks = {
+        "mongodb": _mongo_collections,
+        "cassandra": _check_cassandra,
+        "dgraph": _check_dgraph,
+        "chromadb": _check_chroma,
+    }
+    outcomes = await asyncio.gather(*(_probe(store, check, settings) for store, check in checks.items()))
+    results = dict(zip(checks, outcomes, strict=True))
+    stores = {
+        store: "ok" if result is not None else "unavailable"
+        for store, result in results.items()
+    }
+    healthy = all(result is not None for result in results.values())
+    return JSONResponse(
+        {
+            "status": "ok" if healthy else "degraded",
+            "stores": stores,
+            "collections": results["mongodb"] or [],
+        },
+        status_code=200 if healthy else 503,
+    )
 
 
 @router.get("/launches")
