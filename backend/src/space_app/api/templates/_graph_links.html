@@ -1,0 +1,5 @@
+{% macro catalog_link(node) %}
+  {% if node.catalog_managed and node.type in catalog_paths %}
+    <a href="{{ catalog_paths[node.type] }}{{ node.xid | urlencode }}">Open catalog page</a>
+  {% endif %}
+{% endmacro %}

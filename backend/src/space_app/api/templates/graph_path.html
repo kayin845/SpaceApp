@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+{% from "_graph_links.html" import catalog_link with context %}
+{% block title %}Shortest path · Space App{% endblock %}
+
+{% macro entity_select(id, label, results, selected) %}
+<div class="field">
+  <label for="{{ id }}">{{ label }}</label>
+  <select id="{{ id }}" name="{{ id }}" required>
+    <option value="">Choose an entity</option>
+    {% for node in results.matches %}
+      <option value="{{ node.xid }}" {% if node.xid == selected %}selected{% endif %}>
+        {{ node.name }} · {{ node.type }}{% if node.launch_date %} · {{ node.launch_date[:10] }}{% endif %} · {{ node.xid }}
+      </option>
+    {% endfor %}
+  </select>
+</div>
+{% endmacro %}
+
+{% block content %}
+<p class="sub"><a href="/graph">Graph explorer</a></p>
+<h1>Shortest path</h1>
+<form class="filters path-picker" method="get" action="/graph/path">
+  <div class="field">
+    <label for="from_q">Starting entity name</label>
+    <input id="from_q" name="from_q" type="search" value="{{ from_q }}" maxlength="120" required>
+  </div>
+  <div class="field">
+    <label for="to_q">Destination entity name</label>
+    <input id="to_q" name="to_q" type="search" value="{{ to_q }}" maxlength="120" required>
+  </div>
+  <button class="go" type="submit">Search entities</button>
+</form>
+
+{% if from_results and to_results and from_results.matches and to_results.matches %}
+  <form class="filters path-picker" method="get" action="/graph/path">
+    <input type="hidden" name="from_q" value="{{ from_q }}">
+    <input type="hidden" name="to_q" value="{{ to_q }}">
+    {{ entity_select("from_xid", "Starting entity", from_results, from_xid) }}
+    {{ entity_select("to_xid", "Destination entity", to_results, to_xid) }}
+    <button class="go" type="submit">Find path</button>
+  </form>
+  {% if from_results.has_more or to_results.has_more %}
+    <p class="muted">Some matches are hidden. Use a more specific name to narrow the list.</p>
+  {% endif %}
+{% endif %}
+{% if from_results is defined and not from_results.matches %}
+  <p class="empty">No starting entity matches “{{ from_q }}”.</p>
+{% endif %}
+{% if to_results is defined and not to_results.matches %}
+  <p class="empty">No destination entity matches “{{ to_q }}”.</p>
+{% endif %}
+
+{% if error %}
+  <p role="alert">{{ error }}</p>
+{% elif path and path.status == "disconnected" %}
+  <p class="empty">These entities are not connected.</p>
+{% elif path and path.status == "connected" %}
+  <h2>Path</h2>
+  <ol>
+    {% for node in path.nodes %}
+      <li>
+        <a href="/graph?xid={{ node.xid | urlencode }}">{{ node.name }}</a>
+        <span class="muted">{{ node.type }}</span> {{ catalog_link(node) }}
+        {% if not loop.last %}
+          <div><span aria-hidden="true">↓</span> {{ path.edges[loop.index0].label }}</div>
+        {% endif %}
+      </li>
+    {% endfor %}
+  </ol>
+{% endif %}
+{% endblock %}

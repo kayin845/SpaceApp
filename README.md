@@ -161,6 +161,9 @@ The JSON endpoint `GET /api/graph/path` accepts `from_xid` and `to_xid` for two
 distinct catalog entities. A connected response lists the nodes and directed
 relationships in traversal order. A disconnected response has empty lists.
 
+In **Graph**, choose **Find a shortest path**, search for two entity names, and
+select a starting entity and destination before choosing **Find path**.
+
 ### 3. ChromaDB  the Ask assistant
 
 | | |

@@ -1,6 +1,7 @@
 """Dgraph catalog queries."""
 
 import json
+import re
 from time import monotonic
 
 import grpc
@@ -24,9 +25,12 @@ ENTITY_FIELDS = "uid xid name types: dgraph.type launch_date catalog_managed"
 _CATALOG_FILTER = " OR ".join(f"type({kind})" for kind in CATALOG_TYPES)
 
 ENTITY_SEARCH = f"""
-query EntitySearch($name: string) {{
-  matches(func: allofterms(name, $name), orderasc: name, first: {SEARCH_LIMIT + 1})
-      @filter(has(xid) AND ({_CATALOG_FILTER})) {{
+query EntitySearch($name: string, $exact: string) {{
+  candidates as var(func: allofterms(name, $name)) @filter(has(xid) AND ({_CATALOG_FILTER}))
+  exact(func: uid(candidates), orderasc: name, first: {SEARCH_LIMIT + 1}) @filter(regexp(name, $exact)) {{
+    {ENTITY_FIELDS}
+  }}
+  matches(func: uid(candidates), orderasc: name, first: {SEARCH_LIMIT + 1}) {{
     {ENTITY_FIELDS}
   }}
 }}
@@ -127,7 +131,9 @@ def _entity(row: dict) -> dict:
 
 
 def search_entities(client: DgraphClient, name: str) -> dict:
-    matches = _query(client, ENTITY_SEARCH, {"$name": name})["matches"]
+    escaped = re.escape(name).replace("/", r"\/")
+    result = _query(client, ENTITY_SEARCH, {"$name": name, "$exact": f"/^{escaped}$/i"})
+    matches = list({row["uid"]: row for row in result["exact"] + result["matches"]}.values())
     return {
         "matches": [_entity(row) for row in matches[:SEARCH_LIMIT]],
         "has_more": len(matches) > SEARCH_LIMIT,

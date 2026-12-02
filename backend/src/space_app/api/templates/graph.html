@@ -1,11 +1,6 @@
 {% extends "base.html" %}
+{% from "_graph_links.html" import catalog_link with context %}
 {% block title %}Graph explorer · Space App{% endblock %}
-
-{% macro catalog_link(node) %}
-  {% if node.catalog_managed and node.type in catalog_paths %}
-    <a href="{{ catalog_paths[node.type] }}{{ node.xid | urlencode }}">Open catalog page</a>
-  {% endif %}
-{% endmacro %}
 
 {% macro entity_table(nodes, show_xid=false) %}
 <div class="scroll">
@@ -30,6 +25,7 @@
 
 {% block content %}
 <h1>Graph explorer</h1>
+<p class="sub"><a href="/graph/path">Find a shortest path</a></p>
 <form class="filters" method="get" action="/graph">
   <div class="field">
     <label for="graph-name">Catalog entity name</label>
