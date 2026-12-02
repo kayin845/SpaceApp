@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from hashlib import sha256
 
 from chromadb.api.models.Collection import Collection
@@ -90,10 +90,12 @@ def _catalog_chunks(
                 }
 
 
-def run(
-    mongo_db: Database, collection: Collection, model: SentenceTransformer
+def sync_documents(
+    collection: Collection,
+    model: SentenceTransformer,
+    documents: Iterable[tuple[str, str, dict]],
 ) -> dict[str, int]:
-    """Upsert changed chunks, then remove chunks absent from the source catalog."""
+    """Upsert changed records, then remove records absent from the source."""
     existing = {}
     offset = 0
     while True:
@@ -105,7 +107,7 @@ def run(
 
     seen = set()
     changed = []
-    for chunk_id, text, metadata in _catalog_chunks(mongo_db, model):
+    for chunk_id, text, metadata in documents:
         seen.add(chunk_id)
         previous = existing.get(chunk_id) or {}
         if previous != metadata:
@@ -132,6 +134,12 @@ def run(
         "unchanged": len(seen) - len(changed),
         "deleted": len(stale),
     }
+
+
+def run(
+    mongo_db: Database, collection: Collection, model: SentenceTransformer
+) -> dict[str, int]:
+    return sync_documents(collection, model, _catalog_chunks(mongo_db, model))
 
 
 def main() -> None:

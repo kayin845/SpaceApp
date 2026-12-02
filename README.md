@@ -142,7 +142,7 @@ node's `xid` to the MongoDB `_id`.
 | --- | --- |
 | Available | `stores/chroma.py` — client, pinned model and two cosine collections |
 | Available | `workers/index_sync.py` — incrementally embed and index catalog descriptions |
-| Create | Fact-sheet generation and indexing |
+| Available | `workers/fact_sheets.py` — generate satellite and constellation sheets from MongoDB |
 | Create | `queries/ask.py` — similarity search, prompt the model, answers with citations |
 | Create | an `/ask` route and template |
 | Modify | `workers/seed.py` → step 5 |
@@ -177,6 +177,16 @@ python -m space_app.workers.index_sync --offline
 
 Run one indexing worker per catalog. Its summary reports changed, unchanged and
 deleted chunks.
+
+Run the MongoDB fact-sheet worker after ingesting the tracked satellite catalog.
+
+```bash
+python -m space_app.workers.fact_sheets --offline
+```
+
+Use `--as-of YYYY-MM-DD` for a reproducible snapshot date during testing. The
+worker omits current altitude, altitude trends and passes until Cassandra
+supplies those figures.
 
 Test Ask retrieval against the indexed data with the cached model.
 
