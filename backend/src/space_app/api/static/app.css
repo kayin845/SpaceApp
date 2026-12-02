@@ -148,3 +148,5 @@ dl.kv dd { margin: 0; }
 #map { height: 420px; border-radius: 8px; border: 1px solid var(--border); }
 .chart-wrap { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 16px; }
 .chart-box { position: relative; height: 340px; }
+
+ul.followed { padding-left: 20px; }
