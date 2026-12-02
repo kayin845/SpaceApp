@@ -107,6 +107,8 @@ services:
     restart: "no"
     command: ["python", "-m", "space_app.workers.seed", "--online"]
     environment:
+      CHROMA_HOST: chromadb
+      CHROMA_PORT: "8000"
       DGRAPH_HOST: dgraph-alpha
       MONGO_HOST: mongodb
       MONGO_PORT: "27017"
@@ -120,11 +122,14 @@ services:
       CELESTRAK_GROUPS: ${CELESTRAK_GROUPS:-stations,gps-ops,weather,resource,oneweb}
     volumes:
       - ./data/snapshots:/data/snapshots
+      - hf_models:/models/hf          # embedding model, downloaded once
     depends_on:
       mongodb:
         condition: service_healthy
       dgraph-alpha:
         condition: service_healthy
+      chromadb:
+        condition: service_started
 
   # ----------------------------------------------------------------- API
   # Serves the pages and the JSON API
@@ -145,10 +150,16 @@ services:
       MONGO_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?Set MONGO_ROOT_PASSWORD in .env}
       MONGO_DB: ${MONGO_DB:-space_app}
       SNAPSHOT_DIR: /data/snapshots
+      # Ask: Ollama on the host by default; use http://ollama:11434 with --profile ask
+      OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:1.5b}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       - "127.0.0.1:8090:8000"
     volumes:
       - ./data/snapshots:/data/snapshots
+      - hf_models:/models/hf
     depends_on:
       mongodb:
         condition: service_healthy
@@ -162,3 +173,4 @@ volumes:
   dgraph_alpha:
   chroma_data:
   ollama_models:
+  hf_models:

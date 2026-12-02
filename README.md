@@ -11,8 +11,10 @@ docker compose up        # four databases, the seeder, and the API
 
 Open **<http://127.0.0.1:8090>**
 
-Compose runs the seeder once MongoDB and Dgraph are healthy, then starts the API.
-The first run fetches data from the source APIs. Later runs can reuse the snapshots.
+Compose runs the seeder once MongoDB and Dgraph are healthy and ChromaDB has started,
+then starts the API. The seeder loads MongoDB, syncs Dgraph and indexes the catalog
+text and fact sheets in ChromaDB. The first run fetches data from the source APIs and
+downloads the embedding model into the `hf_models` volume. Later runs can reuse the snapshots.
 Online seeding also saves the two historical ISRO OneWeb launches alongside
 the recent launch snapshots so an offline seed can reproduce the graph path.
 It also needs access to Docker Hub and PyPI to pull images and build the backend.
@@ -104,7 +106,7 @@ Sign in as a demo user on the home page, then open a satellite page to use
 | Available | `workers/fact_sheets.py` — generate satellite and constellation sheets from MongoDB |
 | Available | `queries/ask.py` — retrieve evidence and ask Ollama for a cited answer |
 | Available | `/ask` page and `POST /api/ask` |
-| Modify | `workers/seed.py` → step 5 |
+| Available | `workers/seed.py` → step 5 runs both indexing workers |
 | Runtime | Ollama for answer generation |
 
 `catalog_text` comes from `launches.mission.description` plus the agency and rocket
@@ -159,27 +161,33 @@ catalog. The recorded ISS check also exercised real fact sheets. Broader calibra
 
 ### Ask the catalog
 
-With the catalog indexed and the embedding model cached, start the optional
-Compose service and pull the configured model. Run the API from the Python
-environment that has the `chroma` extra installed.
+The Compose image includes the `chroma` extra (CPU-only PyTorch), and the seeder
+indexes ChromaDB, so Ask only needs an Ollama model. By default the Compose API
+talks to Ollama running on your machine (`http://host.docker.internal:11434`):
+
+```bash
+ollama pull qwen2.5:1.5b
+```
+
+Or use the bundled Ollama container and point the API at it:
 
 ```bash
 docker compose --profile ask up -d ollama
 docker compose exec ollama ollama pull qwen2.5:1.5b
-python -m uvicorn space_app.api.main:app --host 127.0.0.1 --port 8091
+# in .env: OLLAMA_URL=http://ollama:11434, then: docker compose up -d api
 ```
 
-The model pull shows progress in your terminal. Docker stores the model in the
-`ollama_models` volume, which survives `docker compose down`.
-The verified demo used `qwen2.5:1.5b` and CPU embeddings. Allow extra RAM for
-both models, disk space for the model downloads and Hugging Face cache, and
-about 8 GiB for the Ollama image used in the test.
+Open `http://127.0.0.1:8090/ask` and ask about the objective of Artemis III. The
+JSON endpoint is `POST /api/ask` with a `question` field. `OLLAMA_MODEL` selects
+another installed model. When the API starts it loads the embedding model, opens
+the Chroma collections and loads the Ollama model in the background, so the first
+question meets the 10-second deadline; set `ASK_WARM_UP=0` to skip that. Ollama
+keeps the model loaded for 30 minutes after each question.
 
-Open `http://127.0.0.1:8091/ask` and ask about the objective of Artemis III. The
-JSON endpoint is `POST /api/ask` with a `question` field. Use `OLLAMA_URL` if
-Ollama is listening somewhere other than `http://localhost:11434`, or
-`OLLAMA_MODEL` to select another locally installed model. For the demo, run a
-question ahead of time to warm the Chroma connection and both models.
+The backend image is about 2.4 GB because of PyTorch. The verified demo used
+`qwen2.5:1.5b`; allow extra RAM for both models and disk space for the downloads.
+To run the API outside Docker, install the extra in a Python 3.12 environment
+(`pip install -e "./backend[chroma]"`) and start `uvicorn space_app.api.main:app`.
 
 Ask uses available catalog passages today. The ISS acceptance question requires
 the real fact-sheet index for a direct answer.

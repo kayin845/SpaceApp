@@ -20,9 +20,12 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+import time
+from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
 import grpc
+import httpx
 from pydgraph import DgraphClient
 from pydgraph.errors import ConnectionError as DgraphConnectionError
 from pymongo.database import Database
@@ -119,6 +122,51 @@ def seed_constellation_operators(db: Database) -> None:
     )
 
 
+CHROMA_WAIT_SECONDS = 30
+CHROMA_EXTRA_MISSING = 'skipped: install the chroma extra (pip install -e "./backend[chroma]")'
+
+
+def chroma_reachable(settings: Settings, wait: float = CHROMA_WAIT_SECONDS) -> bool:
+    """Poll the Chroma heartbeat; the container answers a few seconds after it starts."""
+    url = httpx.URL(
+        scheme="http", host=settings.chroma_host, port=settings.chroma_port, path="/api/v2/heartbeat"
+    )
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            httpx.get(url, timeout=2, trust_env=False).raise_for_status()
+            return True
+        except httpx.HTTPError:
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(1)
+
+
+def sync_chroma(settings: Settings, mongo_db: Database, online: bool) -> dict | str:
+    """Step 5: index catalog descriptions and fact sheets in Chroma."""
+    try:
+        from ..stores import chroma
+        from . import fact_sheets, index_sync
+    except ImportError:
+        return CHROMA_EXTRA_MISSING
+
+    try:
+        model = chroma.load_model(offline=True)
+    except OSError:
+        if not online:
+            return "skipped: embedding model not cached; run the seed once with --online"
+        log.info("downloading the embedding model %s", chroma.MODEL_NAME)
+        model = chroma.load_model(offline=False)
+
+    collections = chroma.get_collections(chroma.get_client(settings))
+    return {
+        "catalog_text": index_sync.run(mongo_db, collections["catalog_text"], model),
+        "fact_sheets": fact_sheets.run(
+            mongo_db, collections["fact_sheets"], model, datetime.now(timezone.utc).date()
+        ),
+    }
+
+
 def drop_collections(db: Database) -> None:
     for name in COLLECTIONS:
         db.drop_collection(name)
@@ -149,6 +197,9 @@ def run(
     dgraph.apply_schema(dgraph_client)
     graph_summary = graph_sync.run(mongo_db, dgraph_client)
 
+    # step 5 (ChromaDB part)
+    chroma_summary = sync_chroma(settings, mongo_db, online=not offline)
+
     return {
         "mongodb": {
             "collections_created": created,
@@ -158,7 +209,7 @@ def run(
         },
         "cassandra": "Not yet",
         "dgraph": {"schema_applied": True, **graph_summary},
-        "chromadb": "Not yet",
+        "chromadb": chroma_summary,
     }
 
 
@@ -209,6 +260,12 @@ def main(argv: list[str] | None = None) -> int:
         dgraph_address = urlsplit(settings.dgraph_uri).netloc.rsplit("@", 1)[-1]
         log.error("Dgraph is not reachable at %s: %s", dgraph_address, exc.details())
         log.error("start it with: docker compose up -d dgraph-alpha")
+        return 1
+
+    if not chroma_reachable(settings):
+        dgraph_client.close()
+        log.error("ChromaDB is not reachable at %s:%s", settings.chroma_host, settings.chroma_port)
+        log.error("start it with: docker compose up -d chromadb")
         return 1
 
     try:
