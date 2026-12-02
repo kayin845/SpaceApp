@@ -13,6 +13,11 @@ from ..config import Settings
 
 log = logging.getLogger(__name__)
 
+
+def constellation_id(name: str) -> str:
+    return f"constellation_{name.casefold().replace(' ', '_')}"
+
+
 # strength 2 = ignore case and accents
 CI_COLLATION = {"locale": "en", "strength": 2}
 
