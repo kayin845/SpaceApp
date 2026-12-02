@@ -2,13 +2,22 @@
 
 from __future__ import annotations
 
+import logging
+from collections.abc import Iterator
 from datetime import datetime
 from typing import Any
 
 from ..config import Settings
-from .http_cache import fetch_json
+from .http_cache import SourceError, fetch_json
 
+log = logging.getLogger(__name__)
 KINDS = ("upcoming", "previous")
+# These ISRO missions connect the older OneWeb satellites to their launches.
+HISTORICAL_LAUNCHES = (
+    ("76916ac0-5eab-4267-8e34-96a7e24bca8a", "2022-138"),
+    ("6321fcb8-9d97-499c-9564-e58477f70fe5", "2023-043"),
+)
+HISTORICAL_CACHE_SECONDS = 30 * 24 * 60 * 60
 
 
 def fetch_launches(settings: Settings, kind: str, offline: bool) -> list[dict]:
@@ -23,6 +32,20 @@ def fetch_launches(settings: Settings, kind: str, offline: bool) -> list[dict]:
         settings.user_agent,
     )
     return data.get("results", [])
+
+
+def fetch_historical_launches(settings: Settings, offline: bool) -> Iterator[dict]:
+    for launch_id, designator in HISTORICAL_LAUNCHES:
+        path = settings.snapshot_dir / "ll2" / f"launch_{launch_id}.json"
+        url = f"{settings.ll2_base}/launches/{launch_id}/?mode=detailed"
+        try:
+            data = fetch_json(url, path, HISTORICAL_CACHE_SECONDS, offline, settings.user_agent)
+        except SourceError as exc:
+            log.warning("Historical launch %s unavailable: %s", designator, exc)
+            continue
+        if not isinstance(data, dict) or data.get("id") != launch_id or data.get("launch_designator") != designator:
+            raise SourceError(f"Unexpected Launch Library 2 record for {designator} in {path}")
+        yield data
 
 
 # ---------------------------------------------------------------- small helpers

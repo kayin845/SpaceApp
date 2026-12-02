@@ -41,21 +41,27 @@ def ingest_ll2(settings: Settings, db: Database, offline: bool) -> dict:
     """Launches plus every agency, rocket and pad they point at."""
     launches, rockets, pads, agencies = {}, {}, {}, {}
     roles: dict[str, set] = defaultdict(set)
-    for kind in ll2.KINDS:
-        for raw in ll2.fetch_launches(settings, kind, offline):
-            m = ll2.map_launch(raw)
-            launches[m["launch"]["_id"]] = m["launch"]
-            if m["rocket"]:
-                rockets[m["rocket"]["_id"]] = m["rocket"]
-            if m["pad"]:
-                pads[m["pad"]["_id"]] = m["pad"]
-            for doc, role in m["agencies"]:
-                prev = agencies.get(doc["_id"], {})
-                agencies[doc["_id"]] = {
-                    **prev,
-                    **{k: v for k, v in doc.items() if v is not None},
-                }
-                roles[doc["_id"]].add(role)
+    raw_launches = {
+        raw["id"]: raw
+        for kind in ll2.KINDS
+        for raw in ll2.fetch_launches(settings, kind, offline)
+    }
+    for raw in ll2.fetch_historical_launches(settings, offline):
+        raw_launches.setdefault(raw["id"], raw)
+    for raw in raw_launches.values():
+        m = ll2.map_launch(raw)
+        launches[m["launch"]["_id"]] = m["launch"]
+        if m["rocket"]:
+            rockets[m["rocket"]["_id"]] = m["rocket"]
+        if m["pad"]:
+            pads[m["pad"]["_id"]] = m["pad"]
+        for doc, role in m["agencies"]:
+            prev = agencies.get(doc["_id"], {})
+            agencies[doc["_id"]] = {
+                **prev,
+                **{k: v for k, v in doc.items() if v is not None},
+            }
+            roles[doc["_id"]].add(role)
     return {
         "agencies": upsert_many(db, "agencies", agencies.values(), add_to_set=roles),
         "rockets": upsert_many(db, "rockets", rockets.values()),
