@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}{{ rocket.name or rocket.xid }} deployments · Space App{% endblock %}
+{% block content %}
+<h1>{{ rocket.name or rocket.xid }} deployments</h1>
+{% if satellites %}
+<p class="sub">{{ satellite_count }} unique matched satellites</p>
+<div class="scroll">
+  <table>
+    <thead><tr><th>Satellite</th><th>Launches</th></tr></thead>
+    <tbody>
+    {% for satellite in satellites %}
+      <tr>
+        <td><a href="/satellites/{{ satellite.xid }}">{{ satellite.name or satellite.xid }}</a></td>
+        <td>
+          {% for launch in satellite.launches %}
+            <div><a href="/launches/{{ launch.xid }}">{{ launch.name or launch.xid }}</a>
+              {% if launch.launch_date %} · {{ launch.launch_date[:10] }}{% endif %}</div>
+          {% endfor %}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% else %}
+<p class="empty">No imported satellites are matched to this rocket’s launches.</p>
+{% endif %}
+{% if launches %}
+<h2>Matched deployments by launch</h2>
+<div class="scroll">
+  <table>
+    <thead><tr><th>Launch</th><th>Matched satellites</th></tr></thead>
+    <tbody>
+    {% for launch in launches %}
+      <tr>
+        <td><a href="/launches/{{ launch.xid }}">{{ launch.name or launch.xid }}</a></td>
+        <td>{{ launch.deployment_count }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+{% endblock %}

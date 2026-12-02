@@ -11,7 +11,8 @@
   <dl class="kv">
     <dt>Provider</dt>
     <dd>{% if launch.provider %}<a href="/agencies/{{ launch.provider._id }}">{{ launch.provider.name }}</a>{% else %}—{% endif %}</dd>
-    <dt>Rocket</dt><dd>{{ launch.rocket.name if launch.rocket else "—" }}</dd>
+    <dt>Rocket</dt>
+    <dd>{% if launch.rocket %}<a href="{{ request.url_for('rocket_satellites_page', rocket_id=launch.rocket._id) }}">{{ launch.rocket.name }}</a>{% else %}—{% endif %}</dd>
     <dt>Pad</dt>
     <dd>{{ launch.pad.name if launch.pad else "—" }}{% if launch.pad and launch.pad.country_code %} <span class="muted">({{ launch.pad.country_code }})</span>{% endif %}</dd>
     <dt>Target orbit</dt><dd>{{ launch.mission.orbit if launch.mission and launch.mission.orbit else "—" }}</dd>
