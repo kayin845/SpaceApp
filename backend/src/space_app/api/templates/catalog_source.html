@@ -6,5 +6,7 @@
 {% if record.description %}<p>{{ record.description }}</p>{% endif %}
 {% if entity_type == "constellation" %}
   <p><a href="/satellites?constellation={{ record.name | urlencode }}">Browse satellites in this constellation</a></p>
+{% elif entity_type == "pad" %}
+  {% if record.location_name %}<p>{{ record.location_name }}{% if record.country_code %} · {{ record.country_code }}{% endif %}</p>{% endif %}
 {% endif %}
 {% endblock %}

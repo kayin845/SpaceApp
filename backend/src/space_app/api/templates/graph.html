@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block title %}Graph explorer · Space App{% endblock %}
+
+{% macro catalog_link(node) %}
+  {% if node.catalog_managed and node.type in catalog_paths %}
+    <a href="{{ catalog_paths[node.type] }}{{ node.xid | urlencode }}">Open catalog page</a>
+  {% endif %}
+{% endmacro %}
+
+{% macro entity_table(nodes, show_xid=false) %}
+<div class="scroll">
+  <table>
+    <thead><tr><th scope="col">Entity</th><th scope="col">Type</th><th scope="col">Connections</th><th scope="col">Catalog</th></tr></thead>
+    <tbody>
+      {% for node in nodes %}
+      <tr>
+        <td>
+          {{ node.name }}{% if node.launch_date %} · <time datetime="{{ node.launch_date }}">{{ node.launch_date[:10] }}</time>{% endif %}
+          {% if show_xid %}<div class="muted">{{ node.xid }}</div>{% endif %}
+        </td>
+        <td>{{ node.type }}</td>
+        <td><a href="/graph?xid={{ node.xid | urlencode }}" aria-label="Explore connections for {{ node.name }}">Explore connections</a></td>
+        <td>{{ catalog_link(node) }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endmacro %}
+
+{% block content %}
+<h1>Graph explorer</h1>
+<form class="filters" method="get" action="/graph">
+  <div class="field">
+    <label for="graph-name">Catalog entity name</label>
+    <input id="graph-name" type="search" name="q" value="{{ q }}" maxlength="120" required>
+  </div>
+  <button class="go" type="submit">Search</button>
+</form>
+
+{% if error %}
+  <p role="alert">{{ error }}</p>
+{% elif entity %}
+  <h2>{{ entity.name }}</h2>
+  <p>{{ entity.type }} {{ catalog_link(entity) }}</p>
+  {% for group in groups %}
+    <h2>{{ group.label }} ({{ group.nodes | length }})</h2>
+    {{ entity_table(group.nodes) }}
+  {% else %}
+    <p class="empty">This entity has no direct connections.</p>
+  {% endfor %}
+{% elif q %}
+  {% if matches %}
+    <h2>Matching entities</h2>
+    {% if has_more %}<p>Showing the first {{ matches | length }} matches. Refine the search to narrow the results.</p>{% endif %}
+    {{ entity_table(matches, show_xid=true) }}
+  {% else %}
+    <p class="empty">No catalog entities match “{{ q }}”.</p>
+  {% endif %}
+{% endif %}
+{% endblock %}
