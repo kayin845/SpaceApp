@@ -128,13 +128,21 @@ row to Cassandra instead of discarding it.
 | Create | `workers/graph_sync.py` — upsert nodes and edges from MongoDB, keyed by `xid` |
 | Create | `queries/graph.py` — neighbourhood, shortest path, satellites carried by a rocket |
 | Create | `templates/graph.html` and a Cytoscape.js file in `static/` |
-| Modify | `workers/seed.py` - Add dummy data |
+| Run on demand | `workers/graph_fixture.py` — load the illustrative graph into a test instance |
 | Modify | `templates/satellite.html`, add the follow button |
 
 Every edge already exists in MongoDB: `launches.provider` gives `conducts`, `launches.rocket`
 gives `uses_rocket`, `launches.deployed_norad_ids` gives `deploys`, `satellites.constellation`
 gives `member_of`. The sync job reads documents and writes edges; it invents nothing. Set each
 node's `xid` to the MongoDB `_id`.
+
+Run the proposal fixture against a disposable Dgraph instance and pass its gRPC address.
+
+```bash
+python -m space_app.workers.graph_fixture --uri dgraph://127.0.0.1:19080
+```
+
+The fixture has seven nodes and seven edges. Rerunning it reuses the fixture IDs.
 
 ### 3. ChromaDB  the Ask assistant
 
