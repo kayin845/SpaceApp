@@ -1,8 +1,8 @@
 # Space App
 
-Orbital-tracking app
+Browse launches and satellites, explore catalog relationships and ask questions with citations. See the [implementation status](docs/status.md) for working features and gaps, and the [contributor guide](AGENTS.md) for requirements, use cases and database designs.
 
-## How run it
+## Run locally
 
 ```bash
 cp .env.example .env     # set passwords
@@ -36,42 +36,19 @@ docker compose down             # stop; add -v to also drop the data
 Databases in Compose, app on your machine, so `--reload` picks up edits:
 
 ```bash
-docker compose up -d mongodb
-
-cd backend
-python -m venv .venv && source .venv/bin/activate
-pip install -e .
-
-python -m space_app.workers.seed          # load the data
-uvicorn space_app.api.main:app --reload   # http://127.0.0.1:8000
+docker compose up -d --wait mongodb dgraph-alpha cassandra chromadb
+python -m venv .venv
+source .venv/bin/activate       # PowerShell: .\.venv\Scripts\Activate.ps1
+python -m pip install -e ./backend
+python -m space_app.workers.seed --online
+python -m uvicorn space_app.api.main:app --reload --port 8091
 ```
 
+Run these commands from the repository root after creating `.env`. Open <http://127.0.0.1:8091>. Omit `--online` to replay a complete set of saved snapshots. For Ask, install the optional dependencies and index the catalog as described below.
 
 ## Architecture
 
-```
-  Launch Library 2 ─┐
-                    ├─► ingestion workers ─┬─► MongoDB       catalog of record
-  CelesTrak ────────┘   (saves snapshots)  │                     launches, satellites, agencies,
-                                           │                     rockets, pads, users
-                                           │
-                                           └─► Cassandra     one row per element set
-                                                   ▲
-                  propagation job   TODO ──────────┘             per-minute positions, passes
-                  reads the tracked set from MongoDB
-                  and the latest elements from Cassandra
-
-                  graph and index sync  TODO ──┬─► Dgraph       follows, neighbourhoods,
-                  rebuilt from MongoDB         │                    shortest paths
-                  and Cassandra                └─► ChromaDB     catalog_text, fact_sheets
-                                                                  for the Ask assistant
-
-  browser ◄── API gateway         the only component that reads the databases.
-  Jinja2       FastAPI             Reads MongoDB today; the other three plug in beside it.
-  + HTMX
-```
-
-
+Launch Library 2 and CelesTrak feed the MongoDB catalog. During seed, the Dgraph worker projects catalog records and relationships using the MongoDB IDs. Separate Chroma workers index descriptions and fact sheets. The FastAPI gateway serves JSON and Jinja2 pages, with HTMX for partial page updates. Cassandra participates in the health check. Orbital history and propagation are planned.
 
 ### Pages
 
@@ -83,69 +60,18 @@ uvicorn space_app.api.main:app --reload   # http://127.0.0.1:8000
 | `/agencies/{id}` | Details, statistics, five most recent launches |
 | `/pads` | Pads within a radius, on a map |
 | `/overview` | Launches per provider, constellations, ingestion quality |
+| `/graph`, `/graph/path` | Explore direct neighbours and shortest relationship paths |
+| `/rockets/{id}/satellites` | Satellites deployed by a rocket, with launch provenance |
+| `/ask` | Ask a catalog question with the optional retrieval and Ollama setup |
 | `/docs` | Interactive API documentation |
 
-The ground track, altitude history and graph explorer render a "not wired up yet" note instead
-of placeholder data — they need Cassandra and Dgraph.
+## Orbital tracking
 
-## Important files
+Satellite detail displays the latest available orbital summary from MongoDB. The proposed Cassandra tables cover element history, minute positions and observer passes. The corresponding writers, tracking queries and page panels are pending. See the [Cassandra design](docs/cassandra.md).
 
-```
-docker-compose.yml                  databases + seeder + api
-.env.example                        copy to .env; passwords and tracked CelesTrak groups
+## Dgraph relationships
 
-backend/src/space_app/
-  config.py                         settings, read from .env
-  sources/http_cache.py             the only code that calls an external API
-  sources/ll2.py, celestrak.py      map API records to documents
-  stores/mongo.py                   connection, the 21 indexes, bulk upserts
-  stores/pipelines.py               the six aggregation pipelines
-  queries/catalog.py                every catalog read, one function per page
-  queries/cli.py                    the same queries from the terminal
-  workers/ingest.py                 the ingestion run
-  workers/seed.py                   rebuild everything from the snapshots
-  api/main.py                       the gateway: pages, JSON, error handling
-  api/pages.py, json_api.py         the routes
-  api/templates/                    Jinja2 pages (files starting with _ are HTMX fragments)
-  api/static/                       stylesheet, Leaflet map, Chart.js chart
-
-backend/Dockerfile                  image shared by the API and the workers
-data/snapshots/                     raw API responses (gitignored)
-```
-
-
-### 1. Cassandra  orbital time series
-
-| | |
-| --- | --- |
-| Create | `stores/cassandra.py` — session, keyspace, the four tables |
-| Create | `workers/propagate.py` — SGP4 from the latest elements, writes positions and passes |
-| Create | `queries/tracking.py` — ground track, current position, element history, passes |
-| Modify | `workers/ingest.py` → `ingest_celestrak`, insert a row per element set |
-| Modify | `workers/seed.py` → step 4, replace the placeholder |
-| Modify | `api/pages.py` and `templates/satellite.html`, fill the two pending panels |
-| Add deps | `cassandra-driver`, `sgp4` |
-
-A good part is already done: `celestrak.map_elements` parses 8 of the 14 `satellite_orbits`
-columns, `mean_altitude_km` included, and today only summarises them on the satellite
-document. Extend it with the 6 the SGP4 propagator needs — `mean_anomaly`, `bstar`,
-`mean_motion_dot`, `mean_motion_ddot`, the raw `omm` record and `fetched_at` — then write the
-row to Cassandra instead of discarding it.
-
-### 2. Dgraph  relationships
-
-
-| Create | `stores/dgraph.py` — client and the schema  |
-| Create | `workers/graph_sync.py` — upsert nodes and edges from MongoDB, keyed by `xid` |
-| Create | `queries/graph.py` — neighbourhood, shortest path, satellites carried by a rocket |
-| Create | `templates/graph.html` and a Cytoscape.js file in `static/` |
-| Run on demand | `workers/graph_fixture.py` — load the illustrative graph into a test instance |
-| Modify | `templates/satellite.html`, add the follow button |
-
-Every edge already exists in MongoDB: `launches.provider` gives `conducts`, `launches.rocket`
-gives `uses_rocket`, `launches.deployed_norad_ids` gives `deploys`, `satellites.constellation`
-gives `member_of`. The sync job reads documents and writes edges; it invents nothing. Set each
-node's `xid` to the MongoDB `_id`.
+The regular seed applies the schema and syncs catalog entities, relationships and demo users. The graph explorer reads neighbours in both directions. The [Dgraph design](docs/dgraph.md) describes the intended model and sample queries.
 
 Run the proposal fixture against a disposable Dgraph instance and pass its gRPC address.
 
@@ -169,7 +95,7 @@ select a starting entity and destination before choosing **Find path**.
 Sign in as a demo user on the home page, then open a satellite page to use
 **Follow** or **Unfollow**. Catalog sync preserves existing follows.
 
-### 3. ChromaDB  the Ask assistant
+## ChromaDB and the Ask assistant
 
 | | |
 | --- | --- |
@@ -182,10 +108,7 @@ Sign in as a demo user on the home page, then open a satellite page to use
 | Runtime | Ollama for answer generation |
 
 `catalog_text` comes from `launches.mission.description` plus the agency and rocket
-descriptions, all already ingested. `fact_sheets` needs prose written from numbers — pipeline
-P5 in `stores/pipelines.py` already produces the per-constellation counts and averages for
-exactly that. Keep `mongo_id` in every chunk's metadata: that is what turns an answer into a
-link back to a catalog page.
+descriptions. The fact-sheet worker builds satellite and constellation text from MongoDB. Stored metadata connects retrieved evidence to catalog pages for citations.
 
 From the repo root, install the Chroma worker dependencies in a Python 3.12
 environment and start the Chroma service. Initialize the catalog collections
@@ -232,7 +155,7 @@ Use `--orbit`, `--provider` or `--launch-year` to restrict the search. A questio
 without qualifying passages returns the catalog-search message.
 
 The default maximum cosine distance is `0.44`, calibrated on the saved launch
-catalog. Retest it after loading real fact sheets.
+catalog. The recorded ISS check also exercised real fact sheets. Broader calibration across those sheets remains open.
 
 ### Ask the catalog
 
@@ -260,4 +183,3 @@ question ahead of time to warm the Chroma connection and both models.
 
 Ask uses available catalog passages today. The ISS acceptance question requires
 the real fact-sheet index for a direct answer.
-
