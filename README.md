@@ -56,16 +56,36 @@ Launch Library 2 and CelesTrak feed the MongoDB catalog. During seed, the Dgraph
 
 | | |
 | --- | --- |
-| `/` | Counts, demo sign-in, next launches |
+| `/` | Counts, demo sign-in, next launches, the satellites you follow |
 | `/launches`, `/launches/{id}` | List with provider and orbit filters; detail with deployed satellites |
-| `/satellites`, `/satellites/{id}` | Search by name and constellation; detail with orbit figures |
+| `/satellites`, `/satellites/{id}` | Search by name and constellation; detail with orbit figures and Follow |
 | `/agencies/{id}` | Details, statistics, five most recent launches |
 | `/pads` | Pads within a radius, on a map |
 | `/overview` | Launches per provider, constellations, ingestion quality |
-| `/graph`, `/graph/path` | Explore direct neighbours and shortest relationship paths |
-| `/rockets/{id}/satellites` | Satellites deployed by a rocket, with launch provenance |
-| `/ask` | Ask a catalog question with the optional retrieval and Ollama setup |
+| `/graph`, `/graph/path` | Neighbours and shortest paths, as a list or a diagram (`?view=diagram`) |
+| `/rockets/{id}/satellites` | Every satellite a rocket carried |
+| `/ask` | Questions answered from the catalog with cited sources |
 | `/docs` | Interactive API documentation |
+
+### Client operations and their effect on each store
+
+| Client operation | MongoDB | Dgraph | ChromaDB | Cassandra |
+| --- | --- | --- | --- | --- |
+| `python -m space_app.workers.seed` | create/update all collections, indexes, validators | upsert nodes, reconcile edges | upsert/delete changed chunks | not yet |
+| Catalog pages and `GET /api/...` | read | — | — | — |
+| Follow / Unfollow (`POST /satellites/{id}/follow`) | read the satellite | create/delete a `follows` edge | — | — |
+| Home page, `GET /api/users/{username}/follows` | read the user | read `follows` | — | — |
+| `/graph`, `/graph/path`, `/api/graph/*` | — | read | — | — |
+| `/ask`, `POST /api/ask` | read cited records | — | read by similarity | — |
+| `python -m space_app.workers.crud_demo` | create, read, update, delete a fixture | create, read, update, delete a node and edges | create, read, update, delete a chunk | not run |
+
+Evidence commands (each writes a JSON file with `--out`, run from the repo root):
+
+```bash
+python -m space_app.workers.schema_evidence --out evidence/mongo_schema.json   # validators + unique keys
+python -m space_app.workers.mongo_evidence  --out evidence/mongo_explain.json  # explain() + P1-P6 output
+python -m space_app.workers.crud_demo       --out evidence/crud_demo.json      # four-store CRUD
+```
 
 ## Orbital tracking
 
