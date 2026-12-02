@@ -157,6 +157,10 @@ Open **Graph** in the app and search for `Falcon 9 Block 5`. Select the rocket t
 see its manufacturer and launches. Select **Explore connections** on a row to
 focus on that entity, or open its catalog page for details.
 
+The JSON endpoint `GET /api/graph/path` accepts `from_xid` and `to_xid` for two
+distinct catalog entities. A connected response lists the nodes and directed
+relationships in traversal order. A disconnected response has empty lists.
+
 ### 3. ChromaDB  the Ask assistant
 
 | | |
