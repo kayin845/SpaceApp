@@ -153,6 +153,10 @@ python -m space_app.workers.graph_fixture --uri dgraph://127.0.0.1:19080
 
 The fixture has seven nodes and seven edges. Rerunning it reuses the fixture IDs.
 
+Open **Graph** in the app and search for `Falcon 9 Block 5`. Select the rocket to
+see its manufacturer and launches. Select **Explore connections** on a row to
+focus on that entity, or open its catalog page for details.
+
 ### 3. ChromaDB  the Ask assistant
 
 | | |

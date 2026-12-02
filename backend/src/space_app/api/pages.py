@@ -188,6 +188,19 @@ def pads(
     )
 
 
+@router.get("/pads/{pad_id}")
+def pad(
+    request: Request,
+    pad_id: str,
+    db: Database = Depends(get_database),
+    user: dict | None = Depends(current_user),
+):
+    record = db["pads"].find_one({"_id": pad_id})
+    if record is None:
+        raise HTTPException(status_code=404)
+    return _render(request, "catalog_source.html", {"user": user, "record": record, "entity_type": "pad"})
+
+
 # ---------------------------------------------------------------- overview
 @router.get("/overview")
 def overview(
