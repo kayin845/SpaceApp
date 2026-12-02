@@ -264,7 +264,7 @@ def main(argv: list[str] | None = None) -> int:
         log.error("is it running? try: docker compose up -d mongodb")
         return 1
     try:
-        summary = run(settings, db, args.offline, args.skip_ll2, args.skip_celestrak)
+        summary = run(settings, db, offline=args.offline)
     except SourceError as exc:
         log.error("%s", exc)
         return 2
