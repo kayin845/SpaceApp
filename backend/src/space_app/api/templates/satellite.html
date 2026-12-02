@@ -6,6 +6,18 @@
 <h1>{{ satellite.name }}</h1>
 <p class="sub">NORAD {{ satellite.norad_id }} · {{ satellite.intl_designator or "no designator" }}</p>
 
+{% if follow_error %}
+  <p role="alert">{{ follow_error }}</p>
+{% elif user %}
+  <form method="post" action="/satellites/{{ satellite._id | urlencode }}/follow" class="sub">
+    <button class="go" type="submit" name="action" value="{{ 'unfollow' if following else 'follow' }}">
+      {{ 'Unfollow' if following else 'Follow' }}
+    </button>
+  </form>
+{% else %}
+  <p><a href="/#sign-in">Sign in</a> to follow this satellite.</p>
+{% endif %}
+
 <div class="card">
   <dl class="kv">
     <dt>Owner</dt><dd>{{ satellite.owner or "—" }}</dd>

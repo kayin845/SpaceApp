@@ -164,6 +164,9 @@ relationships in traversal order. A disconnected response has empty lists.
 In **Graph**, choose **Find a shortest path**, search for two entity names, and
 select a starting entity and destination before choosing **Find path**.
 
+Sign in as a demo user on the home page, then open a satellite page to use
+**Follow** or **Unfollow**. Catalog sync preserves existing follows.
+
 ### 3. ChromaDB  the Ask assistant
 
 | | |

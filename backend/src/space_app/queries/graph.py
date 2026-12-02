@@ -50,6 +50,16 @@ query Neighbours($id: string) {{
 }}
 """
 
+SATELLITE_FOLLOW = """
+query SatelliteFollow($user: string, $satellite: string) {
+  user(func: eq(xid, $user), first: 2) @filter(type(User)) {
+    uid
+    selected: follows @filter(eq(xid, $satellite) AND type(Satellite)) { uid }
+  }
+  satellite(func: eq(xid, $satellite), first: 2) @filter(type(Satellite)) { uid }
+}
+"""
+
 PATH_ENDPOINTS = """
 query PathEndpoints($from: string, $to: string) {
   source(func: eq(xid, $from), first: 2) { uid types: dgraph.type }
@@ -117,6 +127,41 @@ def _query(client: DgraphClient, query: str, variables: dict[str, str]) -> dict:
         return json.loads(txn.query(query, variables=variables, timeout=5).json)
     finally:
         txn.discard(timeout=5)
+
+
+def _follow_nodes(result: dict) -> tuple[dict, dict] | None:
+    users, satellites = result["user"], result["satellite"]
+    if len(users) > 1 or len(satellites) > 1:
+        raise DuplicateEntityError("A follow endpoint has a duplicate catalog ID.")
+    return (users[0], satellites[0]) if users and satellites else None
+
+
+def satellite_following(client: DgraphClient, user_xid: str, satellite_xid: str) -> bool | None:
+    result = _query(client, SATELLITE_FOLLOW, {"$user": user_xid, "$satellite": satellite_xid})
+    nodes = _follow_nodes(result)
+    return bool(nodes[0].get("selected")) if nodes is not None else None
+
+
+def set_satellite_follow(
+    client: DgraphClient, user_xid: str, satellite_xid: str, *, following: bool
+) -> bool:
+    """Set the requested edge state. Return false if either node has not been synced."""
+    with client.begin(timeout=5) as txn:
+        result = json.loads(txn.query(
+            SATELLITE_FOLLOW, variables={"$user": user_xid, "$satellite": satellite_xid}, timeout=5
+        ).json)
+        nodes = _follow_nodes(result)
+        if nodes is None:
+            return False
+
+        user, satellite = nodes
+        if bool(user.get("selected")) != following:
+            edge = {"uid": user["uid"], "follows": [{"uid": satellite["uid"]}]}
+            if following:
+                txn.mutate(set_obj=edge, commit_now=True, timeout=5)
+            else:
+                txn.mutate(del_obj=edge, commit_now=True, timeout=5)
+    return True
 
 
 def _entity(row: dict) -> dict:

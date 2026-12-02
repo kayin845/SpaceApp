@@ -14,7 +14,7 @@
 </div>
 
 {% if not user %}
-  <h2>Sign in</h2>
+  <h2 id="sign-in">Sign in</h2>
   <form class="filters" method="post" action="/signin">
     <div class="field">
       <label for="username">Demo user (no password)</label>
@@ -30,7 +30,6 @@
   <h2>Signed in as {{ user.display_name }}</h2>
   <p class="muted">
     Observer location: {{ user.settings.observer.name if user.settings and user.settings.observer else "not set" }}.
-    Follows and passes need Dgraph and Cassandra, which are not wired up yet.
   </p>
 {% endif %}
 
