@@ -70,6 +70,38 @@ def graph_path(from_xid: EntityId, to_xid: EntityId) -> dict:
         raise HTTPException(status_code=502, detail="The graph returned an incomplete path.") from exc
 
 
+@router.get("/graph/path", include_in_schema=False)
+def graph_path_page(
+    request: Request,
+    from_q: SearchName = "",
+    to_q: SearchName = "",
+    from_xid: EntityId = "",
+    to_xid: EntityId = "",
+    user: dict | None = Depends(current_user),
+):
+    from .main import templates
+
+    context = {
+        "user": user,
+        "from_q": from_q.strip(),
+        "to_q": to_q.strip(),
+        "from_xid": from_xid,
+        "to_xid": to_xid,
+        "catalog_paths": CATALOG_PATHS,
+    }
+    try:
+        if context["from_q"]:
+            context["from_results"] = search_graph(from_q)
+        if context["to_q"]:
+            context["to_results"] = search_graph(to_q)
+        if from_xid or to_xid:
+            context["path"] = graph_path(from_xid, to_xid)
+    except HTTPException as exc:
+        context["error"] = exc.detail
+        return templates.TemplateResponse(request, "graph_path.html", context, status_code=exc.status_code)
+    return templates.TemplateResponse(request, "graph_path.html", context)
+
+
 @router.get("/graph", include_in_schema=False)
 def graph_page(
     request: Request,

@@ -118,11 +118,13 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 }
 .field { display: flex; flex-direction: column; gap: 4px; }
 .field label { font-size: 12px; color: var(--muted); }
-select, input[type="text"], input[type="number"], .ask-form textarea {
+select, input[type="text"], input[type="number"], .path-picker input[type="search"], .ask-form textarea {
   background: var(--plane); color: var(--ink);
   border: 1px solid var(--axis); border-radius: 6px;
   padding: 6px 8px; font: inherit; min-width: 150px;
 }
+.path-picker .field { flex: 1 1 15rem; min-width: 0; }
+.path-picker select, .path-picker input[type="search"] { width: 100%; min-width: 0; }
 .ask-form textarea { resize: vertical; }
 .ask-form button { margin-top: 12px; }
 button.go {
