@@ -85,6 +85,7 @@ def map_rocket(conf: dict) -> dict:
     return {
         "_id": f"rocket_{conf['id']}",
         "name": conf.get("full_name") or conf.get("name"),
+        "description": conf.get("description"),
         "family": family,
         "variant": conf.get("variant"),
         "manufacturer": (

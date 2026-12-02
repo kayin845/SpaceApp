@@ -42,6 +42,9 @@ class Settings:
         default_factory=lambda: os.environ.get("DGRAPH_URI") or _default_dgraph_uri()
     )
 
+    chroma_host: str = field(default_factory=lambda: os.environ.get("CHROMA_HOST", "localhost"))
+    chroma_port: int = field(default_factory=lambda: int(os.environ.get("CHROMA_PORT", "8000")))
+
     # Launch Library 2
     ll2_base: str = field(
         default_factory=lambda: os.environ.get(
