@@ -1,7 +1,8 @@
-"""JSON and HTML entry points for the one-hop catalog explorer."""
+"""JSON and HTML entry points for the catalog graph."""
 
 from collections.abc import Callable
 from contextlib import closing
+from functools import partial
 from typing import Annotated
 
 import grpc
@@ -51,6 +52,22 @@ def search_graph(q: SearchName) -> dict:
 @router.get("/api/graph/neighbours/{xid}", tags=["graph"])
 def graph_neighbours(xid: str) -> dict:
     return _graph_read(graph.neighbours, xid)
+
+
+@router.get("/api/graph/path", tags=["graph"])
+def graph_path(from_xid: EntityId, to_xid: EntityId) -> dict:
+    source, target = from_xid.strip(), to_xid.strip()
+    if not source or not target:
+        raise HTTPException(status_code=422, detail="Choose two catalog entities.")
+
+    try:
+        return _graph_read(partial(graph.shortest_path, to_xid=target), source)
+    except graph.InvalidPathEndpointsError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except TimeoutError as exc:
+        raise HTTPException(status_code=504, detail="The shortest-path query timed out.") from exc
+    except graph.PathResponseError as exc:
+        raise HTTPException(status_code=502, detail="The graph returned an incomplete path.") from exc
 
 
 @router.get("/graph", include_in_schema=False)
