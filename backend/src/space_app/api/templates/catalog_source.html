@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block title %}{{ record.name or record._id }} · Space App{% endblock %}
+{% block content %}
+<h1>{{ record.name or record._id }}</h1>
+<p class="sub">{{ entity_type | capitalize }}</p>
+{% if record.description %}<p>{{ record.description }}</p>{% endif %}
+{% if entity_type == "constellation" %}
+  <p><a href="/satellites?constellation={{ record.name | urlencode }}">Browse satellites in this constellation</a></p>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block title %}Ask the catalog · Space App{% endblock %}
+{% block content %}
+<h1>Ask the catalog</h1>
+<form method="post" action="/ask" class="card ask-form">
+  <div class="field">
+    <label for="question">Question</label>
+    <textarea id="question" name="question" rows="3" maxlength="1000" required
+              placeholder="What is the objective of the Artemis III mission?">{{ question }}</textarea>
+  </div>
+  <button class="go" type="submit">Ask</button>
+</form>
+{% if missing_question %}
+  <p class="empty" role="alert">Enter a question to search the catalog.</p>
+{% endif %}
+{% if result %}
+  <section class="card" aria-live="polite">
+    {% if result.answer %}
+      <h2>Answer</h2>
+      <p>{{ result.answer }}</p>
+    {% else %}
+      <p>{{ result.message }}</p>
+      {% if result.status == "no_information" %}
+        <a href="/satellites">Search satellites</a>
+        <a href="/launches">Browse launches</a>
+      {% endif %}
+    {% endif %}
+    {% if result.sources %}
+      <h2>Sources</h2>
+      <ul>
+      {% for source in result.sources %}
+        <li><a href="{{ source.url }}">{{ source.name }}</a></li>
+      {% endfor %}
+      </ul>
+    {% endif %}
+  </section>
+{% endif %}
+{% endblock %}

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Sequence
+from functools import lru_cache
+from threading import Lock
 
 import chromadb
 from chromadb.api import ClientAPI
@@ -22,13 +24,18 @@ EMBEDDING_METADATA = {
     "embedding_dimension": EMBEDDING_DIMENSION,
     "embedding_normalized": True,
 }
+_client_lock = Lock()
+
+
+@lru_cache(maxsize=1)
+def _http_client(host: str, port: int) -> ClientAPI:
+    return chromadb.HttpClient(host=host, port=port)
 
 
 def get_client(settings: Settings) -> ClientAPI:
-    return chromadb.HttpClient(
-        host=settings.chroma_host,
-        port=settings.chroma_port,
-    )
+    """Reuse the HTTP client for this process and Chroma address."""
+    with _client_lock:
+        return _http_client(settings.chroma_host, settings.chroma_port)
 
 
 def load_model(*, offline: bool = False) -> SentenceTransformer:

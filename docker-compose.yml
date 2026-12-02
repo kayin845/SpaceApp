@@ -86,6 +86,16 @@ services:
     volumes:
       - chroma_data:/data
 
+  # ---------------------------------------------------------------- Ollama
+  ollama:
+    image: ollama/ollama:latest
+    profiles: ["ask"]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:11434:11434"
+    volumes:
+      - ollama_models:/root/.ollama
+
   # ------------------------------------------------------------- seeder
     # Creates the indexes, ingests, and seeds the demo users.
   # Snapshots land in, so the next run reuses them instead of
@@ -146,3 +156,4 @@ volumes:
   dgraph_zero:
   dgraph_alpha:
   chroma_data:
+  ollama_models:
