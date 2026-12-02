@@ -188,6 +188,7 @@ def run(
     # step 2
     created = create_collections(mongo_db)
     indexes = mongo.ensure_indexes(mongo_db)
+    validators = mongo.ensure_validators(mongo_db)
 
     # step 3
     summary = ingest.run(settings, mongo_db, offline=offline)
@@ -204,6 +205,8 @@ def run(
         "mongodb": {
             "collections_created": created,
             "indexes": indexes,
+            "validators": validators,
+            "invalid_documents": sum(mongo.check_validators(mongo_db).values()),
             "users": users,
             **summary,
         },
