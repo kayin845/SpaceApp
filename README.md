@@ -50,7 +50,7 @@ Run these commands from the repository root after creating `.env`. Open <http://
 
 ## Architecture
 
-Launch Library 2 and CelesTrak feed the MongoDB catalog. During seed, the Dgraph worker projects catalog records and relationships using the MongoDB IDs. Separate Chroma workers index descriptions and fact sheets. The FastAPI gateway serves JSON and Jinja2 pages, with HTMX for partial page updates. Cassandra participates in the health check. Orbital history and propagation are planned.
+Launch Library 2 and CelesTrak feed the MongoDB catalog. During seed, the Dgraph worker projects catalog records and relationships using the MongoDB IDs, and the Chroma workers index descriptions and fact sheets. The FastAPI gateway serves JSON and Jinja2 pages, with HTMX for partial page updates. Cassandra participates in the health check. Orbital history and propagation are planned.
 
 ### Pages
 
