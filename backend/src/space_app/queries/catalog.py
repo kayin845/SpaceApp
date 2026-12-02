@@ -128,8 +128,8 @@ def search_satellites(
     the substring match itself is a scan.
     """
     query: dict = {}
+    text = (text or "").strip() or None  # a blank name box means "no name filter"
     if text is not None:
-        text = text.strip()
         if len(text) < MIN_SEARCH_CHARS:
             raise ValidationError(
                 f"type at least {MIN_SEARCH_CHARS} characters to search"

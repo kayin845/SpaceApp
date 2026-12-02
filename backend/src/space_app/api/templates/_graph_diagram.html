@@ -1,0 +1,24 @@
+{# FR-30: List | Diagram toggle. The list stays the default view; the diagram is drawn on first use. #}
+{% macro view_toggle(diagram) %}
+{% if diagram %}
+<div class="view-toggle" role="group" aria-label="Result view">
+  <button type="button" data-view="list" aria-pressed="true">List</button>
+  <button type="button" data-view="diagram" aria-pressed="false">Diagram</button>
+</div>
+{% endif %}
+{% endmacro %}
+
+{% macro diagram_panel(diagram) %}
+{% if diagram %}
+<div id="graph-diagram-view" hidden>
+  {% if diagram.truncated %}
+    <p class="muted" role="status">The diagram shows {{ diagram.nodes | length }} of {{ diagram.total }} entities. The list shows all of them.</p>
+  {% endif %}
+  <p class="muted">Select an entity to open its catalog page.</p>
+  <div id="graph-diagram" class="graph-diagram graph-diagram--{{ diagram.layout }}" aria-label="Graph diagram"></div>
+</div>
+<script type="application/json" id="graph-data">{{ diagram | tojson }}</script>
+<script src="https://unpkg.com/cytoscape@3.30.2/dist/cytoscape.min.js"></script>
+<script src="/static/graph_diagram.js"></script>
+{% endif %}
+{% endmacro %}

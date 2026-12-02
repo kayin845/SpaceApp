@@ -149,4 +149,10 @@ dl.kv dd { margin: 0; }
 .chart-wrap { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 16px; }
 .chart-box { position: relative; height: 340px; }
 
+/* FR-30 graph diagram */
+.view-toggle { display: inline-flex; gap: 0; margin: 4px 0 12px; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+.view-toggle button { background: var(--surface); color: var(--ink); border: 0; padding: 6px 14px; cursor: pointer; font: inherit; }
+.view-toggle button[aria-pressed="true"] { background: var(--series-1); color: #fff; }
+.graph-diagram { height: 560px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
 ul.followed { padding-left: 20px; }
+.graph-diagram--path { height: 240px; }
