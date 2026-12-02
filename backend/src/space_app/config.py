@@ -37,6 +37,9 @@ class Settings:
         default_factory=lambda: os.environ.get("MONGO_DB", "space_app")
     )
 
+    cassandra_host: str = field(default_factory=lambda: os.environ.get("CASSANDRA_HOST", "localhost"))
+    cassandra_port: int = field(default_factory=lambda: int(os.environ.get("CASSANDRA_PORT", "9042")))
+
     # Dgraph
     dgraph_uri: str = field(
         default_factory=lambda: os.environ.get("DGRAPH_URI") or _default_dgraph_uri()

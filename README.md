@@ -6,14 +6,23 @@ Orbital-tracking app
 
 ```bash
 cp .env.example .env     # set passwords
-docker compose up        # MongoDB, then the seeder, then the API
+docker compose up        # four databases, the seeder, and the API
 ```
 
 Open **<http://127.0.0.1:8090>**
 
-Compose waits for the DBs to be healthy, runs the seeder once, and only then starts the API,
-so the first page already has data. The first run fetches from the APIs and takes about a
-minute; later runs reuse the snapshots.
+Compose runs the seeder once MongoDB and Dgraph are healthy, then starts the API.
+The first run fetches data from the source APIs. Later runs can reuse the snapshots.
+It also needs access to Docker Hub and PyPI to pull images and build the backend.
+The Compose backend runs Python 3.12 with pinned dependencies.
+
+The four-store stack was tested with about 7.4 GiB of memory available to Docker.
+The backend and four database images used about 3.1 GiB combined on that machine.
+Allow extra disk space for build layers, snapshots, and database volumes.
+
+Open <http://127.0.0.1:8090/api/health> to check all four database connections.
+The endpoint returns HTTP 200 when all four respond and HTTP 503 with the name of
+each unavailable store while a service is starting or unreachable.
 
 ```bash
 docker compose logs -f seeder   # watch the ingestion summary
@@ -223,6 +232,9 @@ python -m uvicorn space_app.api.main:app --host 127.0.0.1 --port 8091
 
 The model pull shows progress in your terminal. Docker stores the model in the
 `ollama_models` volume, which survives `docker compose down`.
+The verified demo used `qwen2.5:1.5b` and CPU embeddings. Allow extra RAM for
+both models, disk space for the model downloads and Hugging Face cache, and
+about 8 GiB for the Ollama image used in the test.
 
 Open `http://127.0.0.1:8091/ask` and ask about the objective of Artemis III. The
 JSON endpoint is `POST /api/ask` with a `question` field. Use `OLLAMA_URL` if
