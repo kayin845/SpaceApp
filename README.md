@@ -13,6 +13,8 @@ Open **<http://127.0.0.1:8090>**
 
 Compose runs the seeder once MongoDB and Dgraph are healthy, then starts the API.
 The first run fetches data from the source APIs. Later runs can reuse the snapshots.
+Online seeding also saves the two historical ISRO OneWeb launches alongside
+the recent launch snapshots so an offline seed can reproduce the graph path.
 It also needs access to Docker Hub and PyPI to pull images and build the backend.
 The Compose backend runs Python 3.12 with pinned dependencies.
 
