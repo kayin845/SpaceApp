@@ -156,3 +156,15 @@ dl.kv dd { margin: 0; }
 .graph-diagram { height: 560px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
 ul.followed { padding-left: 20px; }
 .graph-diagram--path { height: 240px; }
+
+/* ---------------------------------------------------------------- tracking (Cassandra) */
+.small { font-size: 12px; }
+.tile .unit { font-size: 14px; }
+#track-map { height: 420px; border-radius: 8px; border: 1px solid var(--border); background: var(--plane); }
+.chart-box--short { height: 280px; }
+.chart-wrap details { margin-top: 10px; }
+.legend { display: inline-flex; align-items: center; gap: 6px; margin-left: 14px; color: var(--muted); }
+.swatch { display: inline-block; width: 22px; height: 0; border-top: 2.5px solid var(--series-1); }
+.swatch--future { border-top-style: dashed; }
+.swatch--now { width: 10px; height: 10px; border: 2px solid #fff; border-radius: 50%; background: var(--ink); box-shadow: 0 0 0 1px var(--border); }
+table.passes td:nth-child(2) { font-weight: 600; }

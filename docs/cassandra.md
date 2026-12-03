@@ -2,26 +2,25 @@
 
 > November 7 proposal. See [implementation status](status.md) for progress in the checkout.
 >
-> Compose starts Cassandra and the gateway checks connectivity. The tables, writers and tracking queries below describe planned work.
+> Implemented December 2, 2026: the three tables, writers, queries, gateway endpoints and page panels below are in the checkout ([store](../backend/src/space_app/stores/cassandra.py), [queries](../backend/src/space_app/queries/tracking.py), [propagation](../backend/src/space_app/workers/propagate.py)). The element-set history is read over the last `ELEMENTS_HISTORY_MONTHS` epoch months (default 24).
 
 Cassandra stores one-minute propagated positions, downloaded orbital element snapshots and predicted observer passes. Each read fixes a complete partition key and then uses clustering columns for time ordering. The gateway splits a multi-day or multi-month request into bounded partition reads and merges the results; none of the queries below needs ALLOW FILTERING or a table scan.
 
-All dates and timestamps use UTC. norad_id is an int linking to satellites.norad_id in MongoDB; observer_id is text linking to users.observer_id. In the model below, day is the date of the event and month is the first date of the epoch month. The four names below are the authoritative names for the diagrams, CQL, queries and use cases.
+All dates and timestamps use UTC. norad_id is an int linking to satellites.norad_id in MongoDB; observer_id is text linking to users.observer_id. In the model below, day is the date of the event and month is the first date of the epoch month. The three names below are the authoritative names for the diagrams, CQL, queries and use cases.
 
 ### Table and query map
 
 | Table | Partition key | Clustering order | Read served |
 | --- | --- | --- | --- |
-| positions_by_satellite_day | norad_id, day | ts ASC | FR-17 and FR-19 ground track |
-| current_pos_by_satellite | norad_id, day | ts DESC | FR-18 current minute |
+| positions_by_satellite_day | norad_id, day | ts ASC | FR-17 and FR-19 ground track; FR-18 current minute (read with ORDER BY ts DESC) |
 | orbital_elements_by_satellite_month | norad_id, month | epoch DESC, fetched_at DESC | FR-04 and FR-20 latest elements and history |
 | observations_by_observer_day | observer_id, day | rise_ts ASC, norad_id ASC | FR-24 and FR-25 predicted passes |
 
 ![Proposal figure 18](figures/image18.png)
 
-Figure 2 Cassandra query tables with the same names and keys used in the CQL below.
+Figure 2 Cassandra query tables with the same names and keys used in the CQL below. The figure predates the December 2 change and still shows current_pos_by_satellite, which was removed: the current position is read from positions_by_satellite_day.
 
-Logical collection diagram: MongoDB satellites --norad_id--> both position tables and orbital_elements_by_satellite_month; MongoDB users --observer_id--> observations_by_observer_day. Pass rows also carry norad_id. These links are maintained by the workers and gateway, not foreign-key constraints. observations_by_observer_day contains predicted passes, not the optional MongoDB community observations.
+Logical collection diagram: MongoDB satellites --norad_id--> positions_by_satellite_day and orbital_elements_by_satellite_month; MongoDB users --observer_id--> observations_by_observer_day. Pass rows also carry norad_id. These links are maintained by the workers and gateway, not foreign-key constraints. observations_by_observer_day contains predicted passes, not the optional MongoDB community observations.
 
 ### Keyspace and illustrative data
 
@@ -82,53 +81,25 @@ WHERE norad_id = 25544 AND day = '2026-11-14'
 
 lat_deg and lon_deg are geodetic degrees; alt_km is altitude in kilometres and speed_kms is kilometres per second. elements_epoch identifies the source orbit and generated_at records the computation time. The 14-day TTL is measured from each write; day bucketing independently prevents an unlimited partition. The benefit is a bounded ordered read; the trade-off is application fan-out across dates and regeneration when orbital inputs change.
 
-### Table 2 Current position by satellite and day
+#### Current position from Table 1
 
-This is a denormalized descending copy of the minute positions, with day in the partition key. It never accumulates the entire lifetime of one satellite in one partition. Future predictions are present, so LIMIT 1 alone would be incorrect: the current-position query includes ts <= the current UTC minute. The gateway accepts only a row for that minute and otherwise returns Position not available. It must not display an older row or a future prediction as current.
-
-
-```
-CREATE TABLE current_pos_by_satellite (
-  norad_id int,
-  day date,
-  ts timestamp,
-  lat_deg double,
-  lon_deg double,
-  alt_km double,
-  speed_kms double,
-  elements_epoch timestamp,
-  generated_at timestamp,
-  PRIMARY KEY ((norad_id, day), ts)
-) WITH CLUSTERING ORDER BY (ts DESC)
-  AND default_time_to_live = 1209600;
-
-```
-
-
-```
-INSERT INTO current_pos_by_satellite
-  (norad_id, day, ts, lat_deg, lon_deg, alt_km, speed_kms,
-   elements_epoch, generated_at)
-VALUES (25544, '2026-11-14', '2026-11-14T12:00:00Z',
-  19.43, -99.13, 420.0, 7.66,
-  '2026-11-14T00:00:00Z', '2026-11-14T11:55:00Z');
-
-```
+The current position (FR-18) is read from the same partition, backwards. The table clusters ts ascending, so the query reverses the order with ORDER BY ts DESC; future predictions are present (propagation writes 24 hours ahead), so LIMIT 1 alone would be incorrect and the query also bounds ts <= the current UTC minute. The gateway accepts only a row for that minute and otherwise returns Position not available. It must not display an older row or a future prediction as current.
 
 
 ```
 -- Example request at 12:00 UTC, rounded down to the minute.
 SELECT ts, lat_deg, lon_deg, alt_km
-FROM current_pos_by_satellite
+FROM positions_by_satellite_day
 WHERE norad_id = 25544 AND day = '2026-11-14'
   AND ts <= '2026-11-14T12:00:00Z'
+ORDER BY ts DESC
 LIMIT 1;
 
 ```
 
-Each position computation writes the same key and values to both position tables, with idempotent retries and an ingestion checkpoint after both writes succeed. The benefit is a direct descending current-minute read; the trade-off is duplicate storage and the need to repair partial writes. At UTC midnight, the query uses the new day and treats a missing current-minute prediction as unavailable.
+A reversed read within one partition needs no second table: Cassandra reads the partition from the end, and the partition holds at most 1,440 rows. The benefit is half the position storage and no partial writes between two copies; the trade-off is a reversed read for each current-position request. At UTC midnight, the query uses the new day and treats a missing current-minute prediction as unavailable.
 
-### Table 3 Orbital elements by satellite and month
+### Table 2 Orbital elements by satellite and month
 
 This table serves both the newest downloaded element set and the altitude history. month buckets by the element epoch, preventing an indefinitely growing lifetime partition. epoch descending selects the newest orbital epoch, and fetched_at descending selects the most recent download for a repeated epoch. A separate download receives a new fetched_at; replay of the same saved response preserves fetched_at and is idempotent. The ingestion worker supplies a unique millisecond download time per satellite.
 
@@ -193,7 +164,7 @@ WHERE norad_id = 25544 AND month = '2026-11-01'
 
 The worker updates MongoDB latest_elements_epoch only after the Cassandra write succeeds, keeping the maximum stored epoch rather than the last arrival. The gateway uses that epoch to find the latest month; history reads enumerate months since collection began. For the chart, repeated epochs retain the newest fetched_at and are sorted ascending after merging. Element snapshots have no TTL because FR-20 asks for history since collection began. With the planned two-hour fetch cadence a satellite has roughly 372 downloads per 31-day epoch month under normal publication; delayed or repeated data still requires partition-size monitoring. The benefit is preserved inputs and bounded time buckets; the trade-off is additional history reads and retention storage.
 
-### Table 4 Predicted passes by observer and day
+### Table 3 Predicted passes by observer and day
 
 This table satisfies the observer-day query directly. The partition key is the configured observer and UTC rise date. rise_ts ascending orders passes soonest first; norad_id breaks ties between satellites. The gateway reads today and, when needed, tomorrow to cover the next 24 hours, then filters by the followed NORAD numbers from Dgraph. It performs no Cassandra join or ALLOW FILTERING.
 

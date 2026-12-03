@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from contextlib import closing
 from typing import Annotated, Literal
 from urllib.parse import quote
@@ -14,12 +15,22 @@ from pydgraph.errors import AbortedError, ConnectionError as DgraphConnectionErr
 from pymongo.database import Database
 
 from ..config import Settings
-from ..queries import catalog, graph
+from ..queries import catalog, graph, tracking
 from ..stores import dgraph
 from ..workers.ingest import quality_report
-from .deps import USER_COOKIE, current_user, get_database
+from .deps import USER_COOKIE, current_user, get_cassandra, get_database
+from .tracking import (
+    CASSANDRA_UNAVAILABLE,
+    POSITION_UNAVAILABLE,
+    SINGLE_POINT_NOTE,
+    TRACK_UNAVAILABLE,
+    followed_norad_ids,
+    followed_passes,
+    observer_of,
+)
 
 router = APIRouter(include_in_schema=False)
+log = logging.getLogger(__name__)
 
 PROVIDER_CHART_LIMIT = 10
 FOLLOW_SYNC_REQUIRED = "Follow is unavailable until this satellite and your account are synced to the graph."
@@ -59,17 +70,18 @@ def home(
 
 
 def _followed(user: dict) -> dict:
-    """FR-23: the followed list, or the message to show instead."""
+    """FR-23 followed list and FR-25 passes, or the messages to show instead."""
+    followed, error = followed_norad_ids(user)
+    if error:
+        return {"follows_error": error, "observer": observer_of(user)}
     try:
-        with closing(dgraph.get_client(Settings())) as client:
-            followed = graph.followed_satellites(client, user["_id"])
-    except graph.DuplicateEntityError:
-        return {"follows_error": "The graph contains duplicate records for this account."}
-    except GRAPH_UNAVAILABLE:
-        return {"follows_error": "Followed satellites are temporarily unavailable because the graph could not be reached."}
-    if followed is None:
-        return {"follows_error": "Followed satellites appear once your account is synced to the graph."}
-    return {"followed": followed}
+        passes = followed_passes(get_cassandra(), user, followed)
+    except Exception as exc:  # a Cassandra timeout must not take the home page down
+        log.warning("passes unavailable: %s: %s", type(exc).__name__, exc)
+        passes = {"observer": observer_of(user), "passes": [],
+                  "message": "Passes are temporarily unavailable."}
+    return {"followed": followed, "passes": passes["passes"],
+            "passes_message": passes["message"], "observer": passes["observer"]}
 
 
 # ---------------------------------------------------------------- sign in
@@ -165,7 +177,7 @@ def satellite(
     found = catalog.satellite_detail(db, satellite_id=satellite_id)
     if found is None:
         raise HTTPException(status_code=404)
-    context = {"user": user, "satellite": found}
+    context = {"user": user, "satellite": found, **_tracking(found)}
     if user:
         try:
             with closing(dgraph.get_client(Settings())) as client:
@@ -181,6 +193,81 @@ def satellite(
     return _render(request, "satellite.html", context)
 
 
+def _position(session, sat: dict) -> dict:
+    """FR-18 tiles: the current-minute row or the message instead."""
+    if session is None:
+        return {"position": None, "position_message": CASSANDRA_UNAVAILABLE}
+    try:
+        row = tracking.current_position(session, sat["norad_id"])
+    except Exception as exc:
+        log.warning("position unavailable: %s: %s", type(exc).__name__, exc)
+        return {"position": None, "position_message": CASSANDRA_UNAVAILABLE}
+    return {"position": row, "position_message": None if row else POSITION_UNAVAILABLE}
+
+
+def _tracking(sat: dict) -> dict:
+    """Cassandra panels of the satellite page: position, ground track, altitude."""
+    session = get_cassandra()
+    context = _position(session, sat)
+    if session is None:
+        return {**context, "track_message": CASSANDRA_UNAVAILABLE,
+                "history_message": CASSANDRA_UNAVAILABLE}
+    norad = sat["norad_id"]
+    try:
+        window = tracking.track_window(session, norad)
+        history = tracking.element_history(
+            session, norad, sat.get("latest_elements_epoch"),
+            months=Settings().elements_history_months,
+        )
+    except Exception as exc:
+        log.warning("tracking unavailable for %s: %s: %s", norad, type(exc).__name__, exc)
+        return {**context, "track_message": CASSANDRA_UNAVAILABLE,
+                "history_message": CASSANDRA_UNAVAILABLE}
+
+    def line(points):
+        return [[p["lat_deg"], p["lon_deg"]] for p in points]
+
+    current = context["position"]
+    if window["past"] or window["future"]:
+        context["track_json"] = {
+            "past": line(window["past"]),
+            "future": line(window["future"]),
+            "current": [current["lat_deg"], current["lon_deg"]] if current else None,
+            "start": window["past"][0]["ts"] if window["past"] else window["future"][0]["ts"],
+            "end": window["future"][-1]["ts"] if window["future"] else window["past"][-1]["ts"],
+            "now": window["now"],
+        }
+        context["track_json"] = jsonable_encoder(context["track_json"])
+        context["track_points"] = len(window["past"]) + len(window["future"]) - (
+            1 if window["past"] and window["future"] else 0
+        )
+    else:
+        context["track_message"] = TRACK_UNAVAILABLE
+    if history:
+        context["history"] = history
+        context["history_json"] = jsonable_encoder(
+            [{"epoch": h["epoch"], "alt": h["mean_altitude_km"]} for h in history]
+        )
+        context["history_note"] = SINGLE_POINT_NOTE if len(history) == 1 else None
+    else:
+        context["history_message"] = "No element sets are stored for this satellite yet."
+    return context
+
+
+@router.get("/satellites/{satellite_id}/position")
+def satellite_position(
+    request: Request,
+    satellite_id: str,
+    db: Database = Depends(get_database),
+):
+    """The position tiles alone, refreshed by HTMX every minute (UC-18 step 3)."""
+    found = catalog.satellite_detail(db, satellite_id=satellite_id)
+    if found is None:
+        raise HTTPException(status_code=404)
+    return _render(request, "_position.html",
+                   {"satellite": found, **_position(get_cassandra(), found)})
+
+
 @router.post("/satellites/{satellite_id}/follow")
 def satellite_follow(
     request: Request,
@@ -192,7 +279,7 @@ def satellite_follow(
     found = catalog.satellite_detail(db, satellite_id=satellite_id)
     if found is None:
         raise HTTPException(status_code=404)
-    context = {"user": user, "satellite": found}
+    context = {"user": user, "satellite": found, **_tracking(found)}
     if not user:
         return _render(request, "satellite.html", context, status_code=401)
 

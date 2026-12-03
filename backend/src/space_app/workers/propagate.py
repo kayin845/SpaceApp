@@ -1,21 +1,28 @@
 """Propagation job: minute positions and observer passes into Cassandra (UC-17, UC-24).
 
-    python -m space_app.workers.propagate                    # every tracked satellite
+    python -m space_app.workers.propagate                    # scheduled refresh: next 24 h
+    python -m space_app.workers.propagate --initial          # also the last 24 h (as the seed)
     python -m space_app.workers.propagate --norad 25544 -v   # just the ISS
     python -m space_app.workers.propagate --limit 50         # first 50, for development
 
 Workflow:
   1. Read the tracked set from MongoDB (satellites with tracked = true, not decayed).
-  2. For each satellite, read its newest element set from Cassandra.
-  3. SGP4 (through skyfield) for every minute from now - TRACK_HOURS_BACK to
-     now + TRACK_HOURS_AHEAD; write the rows to both position tables (14-day TTL).
+  2. For each satellite, read its newest element set from Cassandra
+     (orbital_elements_by_satellite_month, month taken from MongoDB's
+     latest_elements_epoch).
+  3. SGP4 (through skyfield) for every minute from now - hours_back to
+     now + TRACK_HOURS_AHEAD; write the rows to positions_by_satellite_day (14-day
+     TTL), with the source epoch and generated_at.
   4. Passes above MIN_ELEVATION_DEG over each observer (users.observer_id and
      users.settings.observer in MongoDB; the .env observer if none) for the next
-     TRACK_HOURS_AHEAD hours: rise, highest point and set; superseded predictions
-     of the same satellites are deleted first.
+     TRACK_HOURS_AHEAD hours: rise, highest point and set, into
+     observations_by_observer_day; superseded predictions of the same satellites
+     are deleted.
 
-The past half of the window is computed too, so the "last 24 h" of the ground track
-exists right after a fresh seed (FR-07). A satellite without an element set, or whose
+The seed (and --initial) also computes the past TRACK_HOURS_BACK hours of positions
+and passes, so the "last 24 h" of the ground track and today's passes exist right
+after a fresh seed (FR-07, FR-24, UC-17 step 4).
+A scheduled refresh computes only the next 24 hours; retained rows give the past. A satellite without an element set, or whose
 elements SGP4 rejects, is skipped and logged (UC-17 3a, 4a).
 """
 
@@ -83,7 +90,9 @@ def load_tracked(db, norad_ids: Iterable[int] | None = None, limit: int | None =
     query: dict = {"tracked": True, "decay_date": None}
     if norad_ids:
         query["norad_id"] = {"$in": list(norad_ids)}
-    cursor = db.satellites.find(query, {"norad_id": 1, "name": 1}).sort("norad_id", 1)
+    cursor = db.satellites.find(
+        query, {"norad_id": 1, "name": 1, "latest_elements_epoch": 1}
+    ).sort("norad_id", 1)
     if limit:
         cursor = cursor.limit(limit)
     return list(cursor)
@@ -151,13 +160,14 @@ def compute_passes(sat, observer, ts, start: datetime, end: datetime, min_elev: 
     t_events, codes = sat.find_events(
         observer, ts.from_datetime(start), ts.from_datetime(end), altitude_degrees=min_elev
     )
-    times = [t.utc_datetime() for t in t_events]
+    # whole seconds: the same instant is then the same primary key on every run
+    times = [t.utc_datetime().replace(microsecond=0) for t in t_events]
     passes = []
     for p in group_events(times, list(codes)):
         # several culminations are possible on a long pass; keep the highest
         best_t, best_elev = None, -math.inf
         for c in p.culminations:
-            elev = (sat - observer).at(ts.from_datetime(c)).altaz()[0].degrees
+            elev = float((sat - observer).at(ts.from_datetime(c)).altaz()[0].degrees)
             if elev > best_elev:
                 best_t, best_elev = c, elev
         passes.append(
@@ -184,9 +194,16 @@ def run(
     from ..stores import cassandra
 
     now = floor_minute(now or datetime.now(timezone.utc))
+    # when this computation ran (millisecond precision, as Cassandra stores it)
+    wall = datetime.now(timezone.utc)
+    generated_at = wall.replace(microsecond=wall.microsecond // 1000 * 1000)
     hours_back = settings.track_hours_back if hours_back is None else hours_back
     hours_ahead = settings.track_hours_ahead if hours_ahead is None else hours_ahead
     grid = time_grid(now, hours_back, hours_ahead)
+    # Passes cover the same window as the positions: on the seed the past hours too,
+    # so today's partition has rise/culminate/set rows whatever the seed time (FR-24);
+    # the home page shows only those still to come.
+    pass_start = now - timedelta(hours=hours_back)
     pass_end = now + timedelta(hours=hours_ahead)
     concurrency = settings.cassandra_write_concurrency
 
@@ -215,7 +232,7 @@ def run(
 
     for i, s in enumerate(tracked, 1):
         norad = s["norad_id"]
-        element = cassandra.latest_element_set(session, norad)
+        element = cassandra.latest_element_set(session, norad, s.get("latest_elements_epoch"))
         if element is None:
             summary["skipped_no_elements"] += 1
             log.info("NORAD %s: no element set in Cassandra, skipped", norad)
@@ -241,6 +258,8 @@ def run(
                 "lon_deg": round(float(pos["lon"][k]), 5),
                 "alt_km": round(float(pos["alt"][k]), 3),
                 "speed_kms": round(float(pos["speed"][k]), 4),
+                "elements_epoch": element["epoch"],
+                "generated_at": generated_at,
             }
             for k, t in enumerate(grid)
         ]
@@ -248,13 +267,14 @@ def run(
         summary["satellites_propagated"] += 1
 
         for observer_id, observer in observers:
-            for p in compute_passes(sat, observer, ts, now, pass_end, settings.min_elevation_deg):
+            for p in compute_passes(sat, observer, ts, pass_start, pass_end, settings.min_elevation_deg):
                 pass_rows[observer_id].append(
                     {
                         "observer_id": observer_id,
                         "day": p["rise_ts"].date(),
                         "norad_id": norad,
                         "sat_name": s.get("name"),  # copy of satellites.name
+                        "generated_at": generated_at,
                         **p,
                     }
                 )
@@ -268,7 +288,7 @@ def run(
         if not pass_ids:
             break
         result = cassandra.replace_passes(
-            session, observer_id, now, pass_end, pass_ids, pass_rows[observer_id], concurrency
+            session, observer_id, pass_start, pass_end, pass_ids, pass_rows[observer_id], concurrency
         )
         summary["passes_written"] += result["written"]
         summary["passes_replaced"] += result["deleted"]
@@ -282,7 +302,11 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Compute minute positions and passes into Cassandra.")
     ap.add_argument("--norad", type=int, action="append", help="only this NORAD number (repeatable)")
     ap.add_argument("--limit", type=int, help="only the first N tracked satellites")
-    ap.add_argument("--hours-back", type=int, help="default TRACK_HOURS_BACK (24)")
+    ap.add_argument(
+        "--initial", action="store_true",
+        help="also compute the past TRACK_HOURS_BACK hours, as the seed does",
+    )
+    ap.add_argument("--hours-back", type=int, help="override the past window (default 0, or TRACK_HOURS_BACK with --initial)")
     ap.add_argument("--hours-ahead", type=int, help="default TRACK_HOURS_AHEAD (24)")
     ap.add_argument("--no-passes", action="store_true", help="positions only")
     ap.add_argument("-v", "--verbose", action="store_true")
@@ -314,7 +338,11 @@ def main(argv: list[str] | None = None) -> int:
         summary = run(
             settings, db, session,
             norad_ids=args.norad, limit=args.limit,
-            hours_back=args.hours_back, hours_ahead=args.hours_ahead,
+            hours_back=(
+                args.hours_back if args.hours_back is not None
+                else (settings.track_hours_back if args.initial else 0)
+            ),
+            hours_ahead=args.hours_ahead,
             passes=not args.no_passes,
         )
     finally:

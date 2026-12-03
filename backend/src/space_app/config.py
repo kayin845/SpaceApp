@@ -78,6 +78,14 @@ class Settings:
     observer_alt_m: float = field(
         default_factory=lambda: float(os.environ.get("OBSERVER_ALT_M", "1566"))
     )
+    # Pass times are shown in the observer's local time (users.settings.observer.timezone)
+    observer_tz: str = field(
+        default_factory=lambda: os.environ.get("OBSERVER_TZ", "America/Mexico_City")
+    )
+    # Months of element-set history read for the altitude chart (FR-20)
+    elements_history_months: int = field(
+        default_factory=lambda: int(os.environ.get("ELEMENTS_HISTORY_MONTHS", "24"))
+    )
 
     # Dgraph
     dgraph_uri: str = field(

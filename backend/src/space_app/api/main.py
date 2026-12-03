@@ -19,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from ..queries.catalog import ValidationError
-from . import graph, json_api, pages, rockets
+from . import graph, json_api, pages, rockets, tracking
 
 HERE = Path(__file__).parent
 templates = Jinja2Templates(directory=str(HERE / "templates"))
@@ -42,12 +42,15 @@ async def lifespan(app: FastAPI):
     if os.environ.get("ASK_WARM_UP", "1") != "0":
         threading.Thread(target=_warm_up_ask, name="ask-warm-up", daemon=True).start()
     yield
+    from .deps import shutdown_cassandra
+
+    shutdown_cassandra()
 
 
 def create_app() -> FastAPI:
     app = FastAPI(
         title="Space App",
-        description="Orbital-tracking catalog. MongoDB is the catalog of record.",
+        description="Orbital-tracking catalog. MongoDB is the catalog of record; Cassandra holds the orbital time series.",
         version="0.1.0",
         lifespan=lifespan,
     )
@@ -56,6 +59,7 @@ def create_app() -> FastAPI:
     app.include_router(json_api.router)
     app.include_router(rockets.router)
     app.include_router(graph.router)
+    app.include_router(tracking.router)
 
     @app.exception_handler(ValidationError)
     async def _invalid_input(request: Request, exc: ValidationError):

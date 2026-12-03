@@ -23,7 +23,7 @@
 | FR-15 | The user shall open an agency page showing its details and its five most recent launches. | The SpaceX page shows its description and five launches, newest first. | Mongo |
 | FR-16 | The user shall list launch pads within a given distance of a point. | Asking for pads within 500 km of Cape Canaveral returns the Florida pads only. | Mongo |
 | 3. Satellite tracking |  |  |  |
-| FR-17 | The system shall compute the position of every tracked satellite once per minute for the next 24 hours. | Both position tables contain 1,440 distinct minute rows per tracked satellite for a complete seeded UTC day. | Cass |
+| FR-17 | The system shall compute the position of every tracked satellite once per minute for the next 24 hours. | positions_by_satellite_day contains 1,440 distinct minute rows per tracked satellite for a complete seeded UTC day. | Cass |
 | FR-18 | The user shall see a satellite's current position (latitude, longitude, altitude). | The satellite page shows the three values, and they change when the page is refreshed a minute later. | Cass |
 | FR-19 | The user shall see a satellite's ground track for the last and next 24 hours on a world map. | The ISS page draws its track as a line on a 2D map. | Cass |
 | FR-20 | The user shall see how a satellite's altitude has changed since data collection started. | The satellite page shows a line chart of altitude over time built from stored element sets. | Cass |

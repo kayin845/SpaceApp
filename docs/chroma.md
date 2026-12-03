@@ -2,7 +2,7 @@
 
 > November 7 proposal. See [implementation status](status.md) for progress in the checkout.
 >
-> The [Ask implementation](../backend/src/space_app/queries/ask.py) uses the optional Chroma and Ollama setup. Fact sheets currently use MongoDB fields. See the [README](../README.md) for indexing and model setup.
+> The [Ask implementation](../backend/src/space_app/queries/ask.py) uses the optional Chroma and Ollama setup. Satellite fact sheets combine MongoDB fields with Cassandra figures (current altitude, two-week altitude trend, next pass), built by [fact_tracking](../backend/src/space_app/workers/fact_tracking.py). See the [README](../README.md) for indexing and model setup.
 
 ChromaDB powers an AI assistant that answers questions about the catalog. When a user asks something, the system searches ChromaDB for the pieces of text most related to the question and sends them to an SLM, which writes an answer in plain language with links back to the catalog pages it used.
 
