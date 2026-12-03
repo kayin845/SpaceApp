@@ -50,9 +50,19 @@ INDEXES: list[tuple[str, list[tuple[str, int]], dict]] = [
     ("pads", [("location", GEOSPHERE)], {"name": "location_2dsphere"}),
     ("launches", [("net", ASCENDING)], {"name": "net"}),
     ("launches", [("status", ASCENDING), ("net", ASCENDING)], {"name": "status_net"}),
-    ("launches", [("provider._id", ASCENDING)], {"name": "provider"}),
+    # equality-sort-range: filter by provider/orbit, then sort or range on net.
+    # The equality prefix still serves the plain provider and orbit lookups.
+    (
+        "launches",
+        [("provider._id", ASCENDING), ("net", ASCENDING)],
+        {"name": "provider_net"},
+    ),
     ("launches", [("rocket._id", ASCENDING)], {"name": "rocket"}),
-    ("launches", [("mission.orbit", ASCENDING)], {"name": "mission_orbit"}),
+    (
+        "launches",
+        [("mission.orbit", ASCENDING), ("net", ASCENDING)],
+        {"name": "orbit_net"},
+    ),
     ("launches", [("pad._id", ASCENDING)], {"name": "pad"}),
     ("launches", [("launch_designator", ASCENDING)], {"name": "launch_designator"}),
     # norad_id is the key shared with Cassandra and Dgraph
@@ -66,6 +76,12 @@ INDEXES: list[tuple[str, list[tuple[str, int]], dict]] = [
         [("name", ASCENDING)],
         {"name": "name_ci", "collation": CI_COLLATION},
     ),
+    # FR-13: constellation equality + case-insensitive name sort in one index
+    (
+        "satellites",
+        [("constellation", ASCENDING), ("name", ASCENDING)],
+        {"name": "constellation_name", "collation": CI_COLLATION},
+    ),
     ("users", [("username", ASCENDING)], {"name": "username_unique", "unique": True}),
     # observations: stretch goal, indexes ready
     (
@@ -77,12 +93,156 @@ INDEXES: list[tuple[str, list[tuple[str, int]], dict]] = [
 ]
 
 
+# Replaced by the compound provider_net and orbit_net indexes above.
+OBSOLETE_INDEXES = (("launches", "provider"), ("launches", "mission_orbit"))
+
+
 def ensure_indexes(db: Database) -> int:
-    """Create every index from section 7.1.3. Idempotent."""
+    """Create every index from section 7.1.3 and drop replaced ones. Idempotent."""
+    for coll, name in OBSOLETE_INDEXES:
+        if name in db[coll].index_information():
+            db[coll].drop_index(name)
+            log.info("%s: dropped replaced index %s", coll, name)
     for coll, keys, options in INDEXES:
         db[coll].create_index(keys, **options)
     log.info("indexes ensured: %d", len(INDEXES))
     return len(INDEXES)
+
+
+# ---------------------------------------------------------------- validators
+# $jsonSchema rules for the catalog. validationLevel "moderate" checks inserts and
+# updates of valid documents, so an older document is fixed by its next upsert.
+_NUMBER = ["double", "int", "long", "decimal"]
+_GEO_POINT = {
+    "bsonType": "object",
+    "required": ["type", "coordinates"],
+    "properties": {
+        "type": {"enum": ["Point"]},
+        "coordinates": {
+            "bsonType": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "items": [
+                {"bsonType": _NUMBER, "minimum": -180, "maximum": 180},  # longitude
+                {"bsonType": _NUMBER, "minimum": -90, "maximum": 90},  # latitude
+            ],
+        },
+    },
+}
+
+VALIDATORS: dict[str, dict] = {
+    "satellites": {
+        "bsonType": "object",
+        "required": ["_id", "norad_id", "name", "tracked"],
+        "properties": {
+            "_id": {"bsonType": "string", "pattern": "^sat_[0-9]+$"},
+            "norad_id": {"bsonType": ["int", "long"], "minimum": 1},  # key shared with Cassandra and Dgraph
+            "name": {"bsonType": "string", "minLength": 1},
+            "status": {"enum": [
+                "operational", "nonoperational", "partially operational", "backup",
+                "spare", "extended mission", "decayed", "unknown",
+            ]},
+            "orbit": {
+                "bsonType": "object",
+                "properties": {"class": {"enum": ["LEO", "MEO", "GEO", "HEO", None]}},
+            },
+            "match_status": {"enum": ["matched", "unmatched"]},
+            "tracked": {"bsonType": "bool"},
+        },
+    },
+    "launches": {
+        "bsonType": "object",
+        "required": ["_id", "name", "net"],
+        "properties": {
+            "_id": {"bsonType": "string", "pattern": "^launch_"},
+            "name": {"bsonType": "string", "minLength": 1},
+            "net": {"bsonType": "date"},
+            "provider": {
+                "bsonType": "object",
+                "required": ["_id"],
+                "properties": {"_id": {"bsonType": "string", "pattern": "^agency_"}},
+            },
+            "deployed_norad_ids": {"bsonType": "array", "items": {"bsonType": ["int", "long"]}},
+        },
+    },
+    "agencies": {
+        "bsonType": "object",
+        "required": ["_id"],
+        "properties": {
+            "_id": {"bsonType": "string", "pattern": "^agency_"},
+            "name": {"bsonType": "string", "minLength": 1},
+        },
+    },
+    "rockets": {
+        "bsonType": "object",
+        "required": ["_id", "name"],
+        "properties": {
+            "_id": {"bsonType": "string", "pattern": "^rocket_"},
+            "name": {"bsonType": "string", "minLength": 1},
+        },
+    },
+    "pads": {
+        "bsonType": "object",
+        "required": ["_id", "name"],
+        "properties": {
+            "_id": {"bsonType": "string", "pattern": "^pad_"},
+            "name": {"bsonType": "string", "minLength": 1},
+            "location": _GEO_POINT,  # what the 2dsphere index needs
+        },
+    },
+    "constellations": {
+        "bsonType": "object",
+        "required": ["_id", "name"],
+        "properties": {
+            "_id": {"bsonType": "string", "pattern": "^constellation_"},
+            "name": {"bsonType": "string", "minLength": 1},
+        },
+    },
+    "users": {
+        "bsonType": "object",
+        "required": ["_id", "username", "display_name"],
+        "properties": {
+            "_id": {"bsonType": "string", "pattern": "^user_"},
+            "username": {"bsonType": "string", "pattern": "^[a-z0-9_]{3,20}$"},
+            "display_name": {"bsonType": "string", "minLength": 1},
+            "settings": {
+                "bsonType": "object",
+                "properties": {
+                    "observer": {
+                        "bsonType": "object",
+                        "properties": {"location": _GEO_POINT},
+                    },
+                },
+            },
+        },
+    },
+}
+
+
+def check_validators(db: Database) -> dict[str, int]:
+    """Count stored documents that would fail each schema (0 everywhere before enabling)."""
+    return {
+        coll: db[coll].count_documents({"$nor": [{"$jsonSchema": schema}]})
+        for coll, schema in VALIDATORS.items()
+        if coll in db.list_collection_names()
+    }
+
+
+def ensure_validators(db: Database) -> int:
+    """Attach every $jsonSchema validator, creating the collection if needed. Idempotent."""
+    existing = set(db.list_collection_names())
+    for coll, schema in VALIDATORS.items():
+        options = {
+            "validator": {"$jsonSchema": schema},
+            "validationLevel": "moderate",
+            "validationAction": "error",
+        }
+        if coll in existing:
+            db.command("collMod", coll, **options)
+        else:
+            db.create_collection(coll, **options)
+    log.info("validators ensured: %d", len(VALIDATORS))
+    return len(VALIDATORS)
 
 
 # ---------------------------------------------------------------- writes

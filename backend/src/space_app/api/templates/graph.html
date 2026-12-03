@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "_graph_links.html" import catalog_link with context %}
+{% from "_graph_diagram.html" import view_toggle, diagram_panel %}
 {% block title %}Graph explorer · Space App{% endblock %}
 
 {% macro entity_table(nodes, show_xid=false) %}
@@ -39,12 +40,16 @@
 {% elif entity %}
   <h2>{{ entity.name }}</h2>
   <p>{{ entity.type }} {{ catalog_link(entity) }}</p>
+  {{ view_toggle(diagram) }}
+  <div id="graph-list-view">
   {% for group in groups %}
     <h2>{{ group.label }} ({{ group.nodes | length }})</h2>
     {{ entity_table(group.nodes) }}
   {% else %}
     <p class="empty">This entity has no direct connections.</p>
   {% endfor %}
+  </div>
+  {{ diagram_panel(diagram) }}
 {% elif q %}
   {% if matches %}
     <h2>Matching entities</h2>

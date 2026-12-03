@@ -47,16 +47,29 @@ def home(
         name: db[name].count_documents({})
         for name in ("launches", "satellites", "agencies", "rockets", "pads")
     }
-    return _render(
-        request,
-        "home.html",
-        {
-            "user": user,
-            "users": catalog.demo_users(db),
-            "counts": counts,
-            "next_launches": catalog.upcoming_launches(db, page_size=5)["items"],
-        },
-    )
+    context = {
+        "user": user,
+        "users": catalog.demo_users(db),
+        "counts": counts,
+        "next_launches": catalog.upcoming_launches(db, page_size=5)["items"],
+    }
+    if user:
+        context.update(_followed(user))
+    return _render(request, "home.html", context)
+
+
+def _followed(user: dict) -> dict:
+    """FR-23: the followed list, or the message to show instead."""
+    try:
+        with closing(dgraph.get_client(Settings())) as client:
+            followed = graph.followed_satellites(client, user["_id"])
+    except graph.DuplicateEntityError:
+        return {"follows_error": "The graph contains duplicate records for this account."}
+    except GRAPH_UNAVAILABLE:
+        return {"follows_error": "Followed satellites are temporarily unavailable because the graph could not be reached."}
+    if followed is None:
+        return {"follows_error": "Followed satellites appear once your account is synced to the graph."}
+    return {"followed": followed}
 
 
 # ---------------------------------------------------------------- sign in

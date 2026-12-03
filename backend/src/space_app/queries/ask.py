@@ -9,6 +9,8 @@ import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from functools import lru_cache
+from threading import Lock
+from time import monotonic
 from typing import Literal
 from urllib.parse import quote
 
@@ -21,6 +23,7 @@ from . import retrieval
 
 log = logging.getLogger(__name__)
 RESPONSE_DEADLINE = 10.0
+OLLAMA_KEEP_ALIVE = "30m"
 MAX_QUESTION_LENGTH = 1000
 SOURCE_ROUTES = {
     "launch": ("launches", "/launches"),
@@ -56,11 +59,35 @@ class ModelAnswer(BaseModel):
     citations: list[str]
 
 
+_model_lock = Lock()
+
+
 @lru_cache(maxsize=1)
-def _embedding_model():
+def _load_embedding_model():
     from ..stores import chroma
 
     return chroma.load_model(offline=True)
+
+
+def _embedding_model():
+    # lru_cache alone lets two concurrent first requests each load the model.
+    with _model_lock:
+        return _load_embedding_model()
+
+
+def warm_up(settings: Settings) -> None:
+    """Load the embedding model, open Chroma and load the Ollama model ahead of the first question."""
+    from ..stores import chroma
+
+    started = monotonic()
+    _embedding_model()
+    chroma.get_collections(chroma.get_client(settings))
+    httpx.post(
+        f"{settings.ollama_url.rstrip('/')}/api/generate",
+        json={"model": settings.ollama_model, "prompt": "", "keep_alive": OLLAMA_KEEP_ALIVE},
+        timeout=180,
+    ).raise_for_status()
+    log.info("Ask warm-up finished in %.1fs", monotonic() - started)
 
 
 def _find_passages(question: str, settings: Settings) -> list[retrieval.Passage]:
@@ -111,6 +138,7 @@ async def _generate(
             json={
                 "model": settings.ollama_model,
                 "stream": False,
+                "keep_alive": OLLAMA_KEEP_ALIVE,
                 "format": ModelAnswer.model_json_schema(),
                 "options": {"temperature": 0, "num_predict": 160},
                 "messages": [
