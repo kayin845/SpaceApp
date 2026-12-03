@@ -27,7 +27,7 @@ from typing import Iterable, Sequence
 
 from cassandra.cluster import Cluster, Session
 from cassandra.concurrent import execute_concurrent_with_args
-from cassandra.query import SimpleStatement, dict_factory
+from cassandra.query import dict_factory
 
 from ..config import Settings
 
@@ -39,19 +39,6 @@ POSITIONS = "positions_by_satellite_day"
 ELEMENTS = "orbital_elements_by_satellite_month"
 PASSES = "observations_by_observer_day"
 TABLES = (POSITIONS, ELEMENTS, PASSES)
-# Tables that are recomputed by the propagation job and may be dropped and rebuilt
-# when their shape changes. Element sets are source data and are never dropped.
-DERIVED_TABLES = (POSITIONS, PASSES)
-
-# Names used by earlier versions. current_pos_by_satellite was a descending copy of
-# the minute positions; the current position is now read from
-# positions_by_satellite_day (ORDER BY ts DESC ... LIMIT 1), so the copy is dropped.
-LEGACY_ELEMENTS = "current_orbital_by_satellite"
-LEGACY_TABLES = (
-    "ground_track_between_2_times", LEGACY_ELEMENTS, "passes_by_observer_day",
-    "current_pos_by_satellite",
-)
-
 SCHEMA = {
     POSITIONS: f"""
 CREATE TABLE IF NOT EXISTS {POSITIONS} (
@@ -284,43 +271,11 @@ def _table_layout(session: Session, ks: str) -> dict[str, dict]:
     return layout
 
 
-def _migrate_legacy_elements(session: Session, concurrency: int) -> int:
-    """Copy element sets from the first implementation's table into the monthly one,
-    so the altitude history collected so far is not lost. Returns rows copied."""
-    stmt = SimpleStatement(f"SELECT * FROM {LEGACY_ELEMENTS}", fetch_size=1000)
-    rows = []
-    for r in session.execute(stmt):
-        if r.get("epoch") is None or r.get("fetched_at") is None:
-            continue
-        epoch = utc(r["epoch"])
-        rows.append({
-            "norad_id": r["norad_id"],
-            "month": month_of(epoch),
-            "epoch": epoch,
-            "fetched_at": utc(r["fetched_at"]),
-            "mean_motion": r.get("mean_motion_rev_per_day"),
-            "eccentricity": r.get("eccentricity"),
-            "inclination": r.get("inclination_deg"),
-            "raan": r.get("ra_of_asc_node_deg"),
-            "arg_pericenter": r.get("arg_of_pericenter_deg"),
-            "mean_anomaly": r.get("mean_anomaly_deg"),
-            "bstar": r.get("bstar"),
-            "mean_motion_dot": r.get("mean_motion_dot"),
-            "mean_motion_ddot": r.get("mean_motion_ddot"),
-            "mean_altitude_km": r.get("mean_altitude_km"),
-            "omm": r.get("omm"),
-        })
-    failed = insert_element_sets(session, rows, concurrency)
-    return len(rows) - sum(1 for r in rows if r["norad_id"] in failed)
-
-
 def ensure_schema(session: Session, settings: Settings) -> int:
     """Keyspace plus the three tables. Idempotent; returns the number of tables.
 
-    A derived table (positions, passes) left over with another key layout or missing
-    columns is dropped and recreated; the propagation job refills it. The element
-    table is never dropped: missing columns are added instead. Tables from the first
-    versions are migrated (element sets) and dropped.
+    Earlier development tables with different names are left in place. The seed
+    loads the current tables from source snapshots.
     """
     ks = settings.cassandra_keyspace
     # single-node classroom setting; a multi-node cluster needs NetworkTopologyStrategy
@@ -337,13 +292,11 @@ def ensure_schema(session: Session, settings: Settings) -> int:
             continue
         same_keys = current["partition"] == partition and current["clustering"] == clustering
         missing = [c for c in COLUMNS[table] if c not in current["columns"]]
-        if table in DERIVED_TABLES and (not same_keys or missing):
-            log.warning("cassandra: %s has an older layout; dropping it to recreate", table)
-            session.execute(f"DROP TABLE IF EXISTS {table}")
-        elif table == ELEMENTS and not same_keys:
+        if not same_keys or (missing and table != ELEMENTS):
             raise RuntimeError(
                 f"{ks}.{table} exists with keys {current['partition']} {current['clustering']}, "
-                f"expected {partition} {clustering}; migrate or drop it by hand"
+                f"expected {partition} {clustering}; missing columns: {missing}. "
+                "Use a fresh Cassandra keyspace or migrate the table explicitly."
             )
         elif table == ELEMENTS and missing:
             for c in missing:
@@ -353,13 +306,6 @@ def ensure_schema(session: Session, settings: Settings) -> int:
         session.execute(cql)
 
     _PREPARED.pop(id(session), None)  # tables may have changed under old statements
-    if LEGACY_ELEMENTS in layout:
-        copied = _migrate_legacy_elements(session, settings.cassandra_write_concurrency)
-        log.info("cassandra: copied %d element sets from %s", copied, LEGACY_ELEMENTS)
-    for legacy in LEGACY_TABLES:
-        if legacy in layout:
-            session.execute(f"DROP TABLE IF EXISTS {legacy}")
-            log.warning("cassandra: dropped legacy table %s", legacy)
 
     log.info("cassandra schema ensured: keyspace %s, %d tables", ks, len(SCHEMA))
     return len(SCHEMA)
@@ -444,11 +390,16 @@ def replace_passes(
 
     A new orbit can move a rise time, which changes the primary key; TTL alone would
     leave the old prediction visible beside the new one (docs/cassandra.md, table 3).
-    Only keys that are not rewritten are deleted.
+    Keep the previous predictions for a satellite if any of its replacement
+    writes fail. The next run can retry the replacements and remove stale keys.
     """
     rows = list(rows)
     recomputed = set(norad_ids)
-    new_keys = {(r["day"], r["rise_ts"], r["norad_id"]) for r in rows}
+    new_keys = set()
+    for row in rows:
+        rise = utc(row["rise_ts"])
+        rise = rise.replace(microsecond=rise.microsecond // 1000 * 1000)
+        new_keys.add((row["day"], rise, row["norad_id"]))
     stale = []
     for day in days_between(window_start, window_end):
         for r in session.execute(
@@ -457,10 +408,12 @@ def replace_passes(
             key = (day, utc(r["rise_ts"]), r["norad_id"])
             if r["norad_id"] in recomputed and key not in new_keys:
                 stale.append((observer_id, day, r["rise_ts"], r["norad_id"]))
-    deleted = len(stale) - len(_write(session, "delete_pass", stale, concurrency))
     params = [tuple(r[c] for c in PASS_COLUMNS) for r in rows]
-    written = len(params) - len(_write(session, "insert_pass", params, concurrency))
-    return {"deleted": deleted, "written": written}
+    failed = _write(session, "insert_pass", params, concurrency)
+    failed_satellites = {rows[i]["norad_id"] for i in failed}
+    superseded = [key for key in stale if key[3] not in failed_satellites]
+    deleted = len(superseded) - len(_write(session, "delete_pass", superseded, concurrency))
+    return {"deleted": deleted, "written": len(params) - len(failed)}
 
 
 # ---------------------------------------------------------------- reads used by the workers
