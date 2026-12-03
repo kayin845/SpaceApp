@@ -37,8 +37,47 @@ class Settings:
         default_factory=lambda: os.environ.get("MONGO_DB", "space_app")
     )
 
+    # Cassandra (docs/cassandra.md)
     cassandra_host: str = field(default_factory=lambda: os.environ.get("CASSANDRA_HOST", "localhost"))
     cassandra_port: int = field(default_factory=lambda: int(os.environ.get("CASSANDRA_PORT", "9042")))
+    cassandra_keyspace: str = field(
+        default_factory=lambda: os.environ.get("CASSANDRA_KEYSPACE", "space_app")
+    )
+    cassandra_connect_timeout: float = field(
+        default_factory=lambda: float(os.environ.get("CASSANDRA_CONNECT_TIMEOUT", "10"))
+    )
+    # rows written per round trip; lower it if a 1 GB-heap node starts timing out
+    cassandra_write_concurrency: int = field(
+        default_factory=lambda: int(os.environ.get("CASSANDRA_WRITE_CONCURRENCY", "64"))
+    )
+
+    # Propagation (UC-17) and passes (UC-24)
+    track_hours_back: int = field(
+        default_factory=lambda: int(os.environ.get("TRACK_HOURS_BACK", "24"))
+    )
+    track_hours_ahead: int = field(
+        default_factory=lambda: int(os.environ.get("TRACK_HOURS_AHEAD", "24"))
+    )
+    min_elevation_deg: float = field(
+        default_factory=lambda: float(os.environ.get("MIN_ELEVATION_DEG", "10"))
+    )
+    # Fallback observer, used only when no MongoDB user has an observer_id.
+    # Normally propagation reads users.observer_id + users.settings.observer.
+    observer_id: str = field(
+        default_factory=lambda: os.environ.get("OBSERVER_ID", "observer_gdl")
+    )
+    observer_name: str = field(
+        default_factory=lambda: os.environ.get("OBSERVER_NAME", "Guadalajara, MX")
+    )
+    observer_lat: float = field(
+        default_factory=lambda: float(os.environ.get("OBSERVER_LAT", "20.6597"))
+    )
+    observer_lon: float = field(
+        default_factory=lambda: float(os.environ.get("OBSERVER_LON", "-103.3496"))
+    )
+    observer_alt_m: float = field(
+        default_factory=lambda: float(os.environ.get("OBSERVER_ALT_M", "1566"))
+    )
 
     # Dgraph
     dgraph_uri: str = field(

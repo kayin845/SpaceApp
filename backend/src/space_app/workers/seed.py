@@ -56,6 +56,8 @@ DEMO_USERS = [
         "_id": "user_ana",
         "username": "ana",
         "display_name": "Ana Rivera",
+        # partition key of Cassandra passes_by_observer_day; same text value there
+        "observer_id": "observer_gdl",
         "settings": {
             "observer": {
                 "name": "Guadalajara, MX",
@@ -69,6 +71,8 @@ DEMO_USERS = [
         "_id": "user_ben",
         "username": "ben",
         "display_name": "Ben Osei",
+        # partition key of Cassandra passes_by_observer_day; same text value there
+        "observer_id": "observer_gdl",
         "settings": {
             "observer": {
                 "name": "Guadalajara, MX",
@@ -82,6 +86,8 @@ DEMO_USERS = [
         "_id": "user_mei",
         "username": "mei",
         "display_name": "Mei Tanaka",
+        # partition key of Cassandra passes_by_observer_day; same text value there
+        "observer_id": "observer_gdl",
         "settings": {
             "observer": {
                 "name": "Guadalajara, MX",

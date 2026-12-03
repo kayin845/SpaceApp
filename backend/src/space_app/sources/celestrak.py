@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from ..config import Settings
@@ -52,11 +54,15 @@ def fetch_satcat(settings: Settings, group: str, offline: bool) -> list[dict]:
     )
 
 
+def gp_snapshot_path(settings: Settings, group: str) -> Path:
+    return settings.snapshot_dir / "celestrak" / f"gp_{group}.json"
+
+
 def fetch_gp(settings: Settings, group: str, offline: bool) -> list[dict]:
     url = f"{settings.celestrak_base}/NORAD/elements/gp.php?GROUP={group}&FORMAT=json"
     return fetch_json(
         url,
-        settings.snapshot_dir / "celestrak" / f"gp_{group}.json",
+        gp_snapshot_path(settings, group),
         settings.celestrak_cache_seconds,
         offline,
         settings.user_agent,
@@ -79,9 +85,13 @@ def _date(s: str | None) -> datetime | None:
 
 
 def parse_epoch(s: str | None) -> datetime | None:
+    """CelesTrak epochs carry microseconds; BSON dates and Cassandra timestamps both
+    keep milliseconds. Truncating here gives MongoDB and Cassandra the identical
+    value, so an epoch read from one store matches the other exactly."""
     if not s:
         return None
     dt = datetime.fromisoformat(s.replace("Z", ""))
+    dt = dt.replace(microsecond=dt.microsecond // 1000 * 1000)
     return dt.replace(tzinfo=timezone.utc)
 
 
@@ -162,4 +172,40 @@ def map_elements(rec: dict) -> dict:
         "ra_of_asc_node_deg": _float(rec.get("RA_OF_ASC_NODE")),
         "arg_of_pericenter_deg": _float(rec.get("ARG_OF_PERICENTER")),
         "rev_at_epoch": _float(rec.get("REV_AT_EPOCH")),
+        # the rest of what SGP4 needs; the full set also lives in Cassandra's omm column
+        "mean_anomaly_deg": _float(rec.get("MEAN_ANOMALY")),
+        "bstar": _float(rec.get("BSTAR")),
+        "mean_motion_dot": _float(rec.get("MEAN_MOTION_DOT")),
+        "mean_motion_ddot": _float(rec.get("MEAN_MOTION_DDOT")),
+    }
+
+
+def downloaded_at(snapshot: Path) -> datetime:
+    """When the snapshot was downloaded: its mtime, truncated to the millisecond."""
+    ms = int(snapshot.stat().st_mtime * 1000)
+    return datetime.fromtimestamp(ms / 1000, tz=timezone.utc)
+
+
+# map_elements keys that are not Cassandra columns (kept on the MongoDB summary only)
+_MONGO_ONLY_ELEMENT_FIELDS = ("rev_at_epoch",)
+
+
+def element_row(rec: dict, fetched_at: datetime) -> dict | None:
+    """One GP record -> one current_orbital_by_satellite row (FR-04).
+
+    Built from map_elements, the same mapping that fills satellites.latest_elements
+    in MongoDB, so every shared field has the same name, unit and value in both stores.
+    None when the record has no NORAD number or no epoch: neither key can be invented.
+    """
+    elements = map_elements(rec)
+    if not rec.get("NORAD_CAT_ID") or elements["epoch"] is None:
+        return None
+    for field in _MONGO_ONLY_ELEMENT_FIELDS:
+        elements.pop(field)
+    return {
+        "norad_id": int(rec["NORAD_CAT_ID"]),
+        **elements,
+        # exactly as received, so the SGP4 input can always be rebuilt
+        "omm": json.dumps(rec, separators=(",", ":"), sort_keys=True),
+        "fetched_at": fetched_at,
     }

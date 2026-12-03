@@ -107,6 +107,8 @@ services:
     restart: "no"
     command: ["python", "-m", "space_app.workers.seed", "--online"]
     environment:
+      CASSANDRA_HOST: ${CASSANDRA_HOST:-cassandra}
+      CASSANDRA_PORT: ${CASSANDRA_PORT:-9042}
       CHROMA_HOST: chromadb
       CHROMA_PORT: "8000"
       DGRAPH_HOST: dgraph-alpha
@@ -126,6 +128,8 @@ services:
     depends_on:
       mongodb:
         condition: service_healthy
+      cassandra:
+        condition: service_healthy   # takes ~90 s on first start
       dgraph-alpha:
         condition: service_healthy
       chromadb:

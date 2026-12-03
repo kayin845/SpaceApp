@@ -7,10 +7,12 @@
     CLI use:
     python -m space_app.workers.ingest              # use the APIs
     python -m space_app.workers.ingest --offline    # snapshots only, no network
+    python -m space_app.workers.ingest --no-cassandra   # MongoDB only
 
 Workflow:
   1. Launches, and the agencies, rockets and pads they reference.
-  2. Satellites from SATCAT, with a summary of their latest element set.
+  2. Satellites from SATCAT, with a summary of their latest element set;
+     every element set also becomes a Cassandra row (FR-04).
   3. Link satellites to launches by international designator.
   4.stats and recent_launches on agencies and rockets.
   5.  ingestion quality report, logged.
@@ -24,13 +26,14 @@ import sys
 from collections import defaultdict
 from datetime import datetime, timezone
 
+from cassandra.cluster import Session
 from pymongo import UpdateOne
 from pymongo.database import Database
 
 from ..config import Settings
 from ..sources import celestrak, ll2
 from ..sources.http_cache import SourceError
-from ..stores import pipelines
+from ..stores import cassandra, pipelines
 from ..stores.mongo import ensure_indexes, get_db, upsert_many
 
 log = logging.getLogger("ingest")
@@ -71,9 +74,17 @@ def ingest_ll2(settings: Settings, db: Database, offline: bool) -> dict:
 
 
 # ---------------------------------------------------------------- 2. CelesTrak
-def ingest_celestrak(settings: Settings, db: Database, offline: bool) -> dict:
-    """One SATCAT record per satellite, upserted by _id."""
+def ingest_celestrak(
+    settings: Settings, db: Database, offline: bool, session: Session | None = None
+) -> dict:
+    """One SATCAT record per satellite, upserted by _id.
+
+    With a Cassandra session, every downloaded element set of a tracked satellite
+    is also written as a row of current_orbital_by_satellite (FR-04, UC-04).
+    """
     satellites: dict[str, dict] = {}
+    # (norad_id, epoch) -> row; a satellite in two groups is written once
+    element_rows: dict[tuple[int, object], dict] = {}
     for group in settings.celestrak_groups:
         try:
             records = celestrak.fetch_satcat(settings, group, offline)
@@ -86,6 +97,14 @@ def ingest_celestrak(settings: Settings, db: Database, offline: bool) -> dict:
             for r in gp_records
             if r.get("NORAD_CAT_ID")
         }
+        if session is not None:
+            fetched_at = celestrak.downloaded_at(celestrak.gp_snapshot_path(settings, group))
+            satcat_ids = {int(r["NORAD_CAT_ID"]) for r in records if r.get("NORAD_CAT_ID")}
+            for r in gp_records:
+                row = celestrak.element_row(r, fetched_at)
+                # only the tracked set: SATCAT records of the same group
+                if row and row["norad_id"] in satcat_ids:
+                    element_rows.setdefault((row["norad_id"], row["epoch"]), row)
         for rec in records:
             doc = celestrak.map_satcat(rec, group)
             latest = elements.get(doc["norad_id"])
@@ -109,12 +128,30 @@ def ingest_celestrak(settings: Settings, db: Database, offline: bool) -> dict:
         )
     if not satellites:
         log.warning("no satellites ingested: every CelesTrak group failed or was empty")
-    # derived from the group each run, so leaving the tracked groups must clear it
-    return {
-        "satellites": upsert_many(
-            db, "satellites", satellites.values(), unset_none=["constellation"]
+
+    summary: dict = {}
+    if session is not None:
+        # Cassandra first: MongoDB's latest_elements_epoch must only point at an
+        # element set that Cassandra really holds.
+        rows = list(element_rows.values())
+        failed = cassandra.insert_element_sets(
+            session, rows, settings.cassandra_write_concurrency
         )
-    }
+        for doc in satellites.values():
+            if doc["norad_id"] in failed:
+                doc.pop("latest_elements_epoch", None)
+        summary["element_sets"] = len(rows) - sum(
+            1 for r in rows if r["norad_id"] in failed
+        )
+        log.info("cassandra: %d element sets written, %d failed", summary["element_sets"], len(failed))
+    else:
+        log.warning("no Cassandra session: element sets not stored as history (FR-04)")
+
+    # derived from the group each run, so leaving the tracked groups must clear it
+    summary["satellites"] = upsert_many(
+        db, "satellites", satellites.values(), unset_none=["constellation"]
+    )
+    return summary
 
 
 # ---------------------------------------------------------------- 3. satellites and launches
@@ -229,13 +266,15 @@ def run(
     offline: bool = False,
     skip_ll2: bool = False,
     skip_celestrak: bool = False,
+    session: Session | None = None,
 ) -> dict:
+    """session: an optional Cassandra session; without it only MongoDB is written."""
     ensure_indexes(db)
     summary = {}
     if not skip_ll2:
         summary.update(ingest_ll2(settings, db, offline))
     if not skip_celestrak:
-        summary.update(ingest_celestrak(settings, db, offline))
+        summary.update(ingest_celestrak(settings, db, offline, session))
     summary.update(link_satellites(db))
     compute_stats(db)
     summary["quality"] = quality_report(db)
@@ -251,6 +290,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="read saved snapshots only; no network requests",
     )
+    ap.add_argument(
+        "--no-cassandra",
+        action="store_true",
+        help="write MongoDB only; skip the element-set history in Cassandra",
+    )
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args(argv)
     logging.basicConfig(
@@ -259,6 +303,18 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     settings = Settings()
+    session = None
+    if not args.no_cassandra:
+        try:
+            session = cassandra.get_session(settings, keyspace=False)
+            cassandra.ensure_schema(session, settings)
+        except Exception as exc:
+            log.error(
+                "Cassandra is not reachable at %s:%s: %s",
+                settings.cassandra_host, settings.cassandra_port, exc,
+            )
+            log.error("start it with: docker compose up -d cassandra (or pass --no-cassandra)")
+            return 1
     try:
         db = get_db(settings)
     except Exception as exc:
@@ -270,10 +326,13 @@ def main(argv: list[str] | None = None) -> int:
         log.error("is it running? try: docker compose up -d mongodb")
         return 1
     try:
-        summary = run(settings, db, offline=args.offline)
+        summary = run(settings, db, offline=args.offline, session=session)
     except SourceError as exc:
         log.error("%s", exc)
         return 2
+    finally:
+        if session is not None:
+            session.cluster.shutdown()
     # documents written per collection
     for k, v in summary.items():
         log.info("%-22s %s", k, v)
