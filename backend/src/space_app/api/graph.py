@@ -4,6 +4,7 @@ from collections.abc import Callable
 from contextlib import closing
 from functools import partial
 from typing import Annotated
+from urllib.parse import quote
 
 import grpc
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -26,6 +27,50 @@ CATALOG_PATHS = {
     "Satellite": "/satellites/",
     "Constellation": "/catalog/constellation/",
 }
+
+
+DIAGRAM_LIMIT = 100
+
+
+def _diagram_node(node: dict, **extra) -> dict:
+    url = None
+    if node.get("catalog_managed") and node["type"] in CATALOG_PATHS:
+        url = f"{CATALOG_PATHS[node['type']]}{quote(node['xid'], safe='')}"
+    return {"id": node["xid"], "label": node["name"], "type": node["type"], "url": url, **extra}
+
+
+def neighbour_diagram(entity: dict, groups: list[dict]) -> dict:
+    """FR-30: the focus entity and its direct connections, edges in their stored direction."""
+    nodes = {entity["xid"]: _diagram_node(entity, focus=True)}
+    edges, seen = [], {entity["xid"]}
+    # Smallest groups first, so a cap never hides a rare relationship (e.g. the operator).
+    for group in sorted(groups, key=lambda g: len(g["nodes"])):
+        for node in group["nodes"]:
+            seen.add(node["xid"])
+            if node["xid"] not in nodes:
+                if len(nodes) >= DIAGRAM_LIMIT:
+                    continue
+                nodes[node["xid"]] = _diagram_node(node)
+            source, target = (
+                (entity["xid"], node["xid"]) if group["direction"] == "outgoing"
+                else (node["xid"], entity["xid"])
+            )
+            edges.append({"source": source, "target": target, "label": group["predicate"]})
+    return {"layout": "neighbours", "nodes": list(nodes.values()), "edges": edges,
+            "total": len(seen), "truncated": len(seen) > len(nodes)}
+
+
+def path_diagram(path: dict) -> dict:
+    """FR-30: the shortest path in traversal order; each edge keeps its stored direction."""
+    nodes = [_diagram_node(node, order=index) for index, node in enumerate(path["nodes"])]
+    edges = []
+    for edge in path["edges"]:
+        source, target = (
+            (edge["from_xid"], edge["to_xid"]) if edge["direction"] == "outgoing"
+            else (edge["to_xid"], edge["from_xid"])
+        )
+        edges.append({"source": source, "target": target, "label": edge["predicate"]})
+    return {"layout": "path", "nodes": nodes, "edges": edges, "total": len(nodes), "truncated": False}
 
 
 def _graph_read(read: Callable[[DgraphClient, str], dict | None], value: str) -> dict:
@@ -96,6 +141,8 @@ def graph_path_page(
             context["to_results"] = search_graph(to_q)
         if from_xid or to_xid:
             context["path"] = graph_path(from_xid, to_xid)
+            if context["path"]["status"] == "connected":
+                context["diagram"] = path_diagram(context["path"])
     except HTTPException as exc:
         context["error"] = exc.detail
         return templates.TemplateResponse(request, "graph_path.html", context, status_code=exc.status_code)
@@ -115,6 +162,8 @@ def graph_page(
     try:
         if xid:
             context.update(graph_neighbours(xid))
+            if context["groups"]:
+                context["diagram"] = neighbour_diagram(context["entity"], context["groups"])
         elif context["q"]:
             context.update(search_graph(q))
     except HTTPException as exc:
