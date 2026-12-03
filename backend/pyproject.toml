@@ -13,6 +13,8 @@ dependencies = [
     # orbit propagation (workers/propagate.py); pin these once the lock is regenerated
     "sgp4>=2.23",
     "skyfield>=1.48",
+    # IANA time zones for local pass times, also where the OS has no zoneinfo
+    "tzdata>=2024.1",
     "pymongo==4.20.2",
     "pydgraph==25.2.0",
     "requests==2.34.2",

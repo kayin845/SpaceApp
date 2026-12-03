@@ -205,9 +205,105 @@ def cmd_report(db, args) -> None:
         print(f"  {key:<20} {value}")
 
 
+# ---------------------------------------------------------------- tracking (Cassandra)
+def _sat_for_tracking(db, norad: int) -> dict:
+    sat = catalog.satellite_detail(db, norad_id=norad) or {}
+    return {"name": sat.get("name") or f"NORAD {norad}",
+            "latest_epoch": sat.get("latest_elements_epoch")}
+
+
+def _f(v, fmt: str = ".3f") -> str:
+    return format(v, fmt) if isinstance(v, (int, float)) else "-"
+
+
+def cmd_position(db, args) -> None:
+    from . import tracking
+
+    sat = _sat_for_tracking(db, args.norad)
+    row = tracking.current_position(args.session, args.norad)
+    if row is None:
+        print(f"{sat['name']}: Position not available")
+        return
+    print(f"{sat['name']}  (NORAD {args.norad})  at {_dt(row['ts'])} UTC")
+    print(f"  latitude   {_f(row['lat_deg'])} deg")
+    print(f"  longitude  {_f(row['lon_deg'])} deg")
+    print(f"  altitude   {_f(row['alt_km'], '.1f')} km")
+    print(f"  speed      {_f(row['speed_kms'])} km/s")
+    print(f"  from elements epoch {_dt(row.get('elements_epoch'))}, computed {_dt(row.get('generated_at'))}")
+
+
+def cmd_track(db, args) -> None:
+    from . import tracking
+
+    result = tracking.track_window(
+        args.session, args.norad, hours_back=args.hours_back, hours_ahead=args.hours_ahead
+    )
+    points = result["past"] + result["future"][1:]
+    if not points:
+        print("Track not available")
+        return
+    print(f"{len(result['past'])} past and {len(result['future'])} future minutes "
+          f"(now {_dt(result['now'])} UTC); every {args.every} min:")
+    print(f"{'ts (UTC)':<17} {'lat':>9} {'lon':>10} {'alt km':>8}")
+    for p in points[:: args.every]:
+        print(f"{_dt(p['ts']):<17} {_f(p['lat_deg']):>9} {_f(p['lon_deg']):>10} {_f(p['alt_km'], '.1f'):>8}")
+
+
+def cmd_elements(db, args) -> None:
+    from . import tracking
+
+    sat = _sat_for_tracking(db, args.norad)
+    row = tracking.latest_elements(args.session, args.norad, sat["latest_epoch"])
+    if row is None:
+        print(f"{sat['name']}: no element set in Cassandra")
+        return
+    print(f"{sat['name']}  (NORAD {args.norad})")
+    for key in ("month", "epoch", "fetched_at", "mean_motion", "eccentricity", "inclination",
+                "raan", "arg_pericenter", "mean_anomaly", "bstar", "mean_motion_dot",
+                "mean_motion_ddot", "mean_altitude_km"):
+        value = row.get(key)
+        print(f"  {key:<18} {_dt(value) if isinstance(value, datetime) else value}")
+
+
+def cmd_history(db, args) -> None:
+    from . import tracking
+
+    sat = _sat_for_tracking(db, args.norad)
+    rows = tracking.element_history(args.session, args.norad, sat["latest_epoch"], months=args.months)
+    if not rows:
+        print(f"{sat['name']}: no element sets stored")
+        return
+    print(f"{sat['name']}: {len(rows)} epochs")
+    print(f"{'epoch (UTC)':<17} {'fetched (UTC)':<17} {'mean alt km':>11} {'incl deg':>9}")
+    for r in rows:
+        print(f"{_dt(r['epoch']):<17} {_dt(r['fetched_at']):<17} "
+              f"{_f(r['mean_altitude_km'], '.2f'):>11} {_f(r['inclination'], '.4f'):>9}")
+    if len(rows) == 1:
+        print("History builds up as data is collected.")
+
+
+def cmd_passes(db, args) -> None:
+    from . import tracking
+
+    if args.day:
+        rows = tracking.passes_on_day(args.session, args.observer, tracking.parse_day(args.day))
+    else:
+        rows = tracking.upcoming_passes(args.session, args.observer, hours=args.hours)
+    if not rows:
+        print("No passes found.")
+        return
+    print(f"{'rise (UTC)':<17} {'culminate':<17} {'set':<17} {'max el':>6}  satellite")
+    for p in rows:
+        print(f"{_dt(p['rise_ts']):<17} {_dt(p['culminate_ts']):<17} {_dt(p['set_ts']):<17} "
+              f"{_f(p['max_elev_deg'], '.1f'):>6}  {p['norad_id']} {p.get('sat_name') or ''}")
+
+
+CASSANDRA_COMMANDS = {"position", "track", "elements", "history", "passes"}
+
+
 # ---------------------------------------------------------------- entry point
 def build_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(description="Query the Space App catalog in MongoDB.")
+    ap = argparse.ArgumentParser(description="Query the Space App catalog (MongoDB) and tracking data (Cassandra).")
     sub = ap.add_subparsers(dest="command", required=True)
 
     p = sub.add_parser("launches", help="list launches")
@@ -251,6 +347,33 @@ def build_parser() -> argparse.ArgumentParser:
         ("report", cmd_report, "P6: ingestion quality report"),
     ):
         sub.add_parser(name, help=help_text).set_defaults(func=func)
+
+    # Cassandra tracking queries (Q1-Q5 in docs/cassandra.md)
+    p = sub.add_parser("position", help="Q2: current-minute position")
+    p.add_argument("norad", type=int)
+    p.set_defaults(func=cmd_position)
+
+    p = sub.add_parser("track", help="Q1: ground track around now")
+    p.add_argument("norad", type=int)
+    p.add_argument("--hours-back", type=int, default=24)
+    p.add_argument("--hours-ahead", type=int, default=24)
+    p.add_argument("--every", type=int, default=30, help="print every Nth minute (default 30)")
+    p.set_defaults(func=cmd_track)
+
+    p = sub.add_parser("elements", help="Q3: newest element set")
+    p.add_argument("norad", type=int)
+    p.set_defaults(func=cmd_elements)
+
+    p = sub.add_parser("history", help="Q4: element-set history (mean altitude)")
+    p.add_argument("norad", type=int)
+    p.add_argument("--months", type=int, default=24)
+    p.set_defaults(func=cmd_history)
+
+    p = sub.add_parser("passes", help="Q5: passes over an observer")
+    p.add_argument("--observer", default=Settings().observer_id)
+    p.add_argument("--day", help="YYYY-MM-DD (UTC); default: the next --hours hours")
+    p.add_argument("--hours", type=int, default=24)
+    p.set_defaults(func=cmd_passes)
     return ap
 
 
@@ -263,11 +386,24 @@ def main(argv: list[str] | None = None) -> int:
         print(f"MongoDB is not reachable: {str(exc).split(' (configured')[0]}")
         print("start it with: docker compose up -d mongodb")
         return 1
+    args.session = None
+    if args.command in CASSANDRA_COMMANDS:
+        from ..stores import cassandra
+
+        try:
+            args.session = cassandra.get_session(settings)
+        except Exception as exc:
+            print(f"Cassandra is not reachable at {settings.cassandra_host}:{settings.cassandra_port}: {exc}")
+            print("start it with: docker compose up -d cassandra, then run the seed")
+            return 1
     try:
         args.func(db, args)
     except catalog.ValidationError as exc:
         print(f"{exc}")
         return 2
+    finally:
+        if args.session is not None:
+            args.session.cluster.shutdown()
     return 0
 
 

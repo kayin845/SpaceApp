@@ -18,6 +18,8 @@
     {% if result.answer %}
       <h2>Answer</h2>
       <p>{{ result.answer }}</p>
+    {% elif result.status == "unavailable" %}
+      <p>Ask is temporarily unavailable. {% if result.sources %}You can still open the sources below.{% else %}Try again in a moment.{% endif %}</p>
     {% else %}
       <p>{{ result.message }}</p>
       {% if result.status == "no_information" %}

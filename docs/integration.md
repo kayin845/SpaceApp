@@ -2,7 +2,7 @@
 
 > November 7 proposal. See [implementation status](status.md) for progress in the checkout.
 >
-> The regular [seed](../backend/src/space_app/workers/seed.py) writes MongoDB and Dgraph. Chroma indexing runs separately. Cassandra ingestion and propagation below describe planned work.
+> The regular [seed](../backend/src/space_app/workers/seed.py) writes MongoDB, Cassandra (element sets, positions, passes), Dgraph and ChromaDB. The [scheduler](../backend/src/space_app/workers/scheduler.py) repeats ingestion and propagation every hour.
 
 MongoDB is the catalog of record and the hub. Every object’s _id is the key the other databases use to point back to it: Dgraph stores it as xid and ChromaDB as mongo_id. For satellites, norad_id is part of the Cassandra composite partition keys, together with a UTC day or epoch month bucket. Scheduled jobs connect the stores, which never call each other directly:
 

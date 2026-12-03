@@ -80,11 +80,11 @@ def ingest_celestrak(
     """One SATCAT record per satellite, upserted by _id.
 
     With a Cassandra session, every downloaded element set of a tracked satellite
-    is also written as a row of current_orbital_by_satellite (FR-04, UC-04).
+    is also written as a row of orbital_elements_by_satellite_month (FR-04, UC-04).
     """
     satellites: dict[str, dict] = {}
-    # (norad_id, epoch) -> row; a satellite in two groups is written once
-    element_rows: dict[tuple[int, object], dict] = {}
+    # A replay shares a key; a separate download of the same epoch gets its own row.
+    element_rows: dict[tuple[int, datetime, datetime], dict] = {}
     for group in settings.celestrak_groups:
         try:
             records = celestrak.fetch_satcat(settings, group, offline)
@@ -104,7 +104,8 @@ def ingest_celestrak(
                 row = celestrak.element_row(r, fetched_at)
                 # only the tracked set: SATCAT records of the same group
                 if row and row["norad_id"] in satcat_ids:
-                    element_rows.setdefault((row["norad_id"], row["epoch"]), row)
+                    key = (row["norad_id"], row["epoch"], row["fetched_at"])
+                    element_rows.setdefault(key, row)
         for rec in records:
             doc = celestrak.map_satcat(rec, group)
             latest = elements.get(doc["norad_id"])
@@ -114,6 +115,11 @@ def ingest_celestrak(
             prev = satellites.get(doc["_id"])
             if prev:
                 # the same object can appear in two groups
+                prev_epoch = prev.get("latest_elements_epoch")
+                epoch = doc.get("latest_elements_epoch")
+                if prev_epoch is not None and (epoch is None or prev_epoch > epoch):
+                    doc["latest_elements"] = prev["latest_elements"]
+                    doc["latest_elements_epoch"] = prev_epoch
                 if prev.get("constellation") and not doc.get("constellation"):
                     doc["constellation"] = prev["constellation"]
                 doc["source_groups"] = sorted(
@@ -129,7 +135,16 @@ def ingest_celestrak(
     if not satellites:
         log.warning("no satellites ingested: every CelesTrak group failed or was empty")
 
+    # The element summary is applied after the upsert, only where it is not older
+    # than what MongoDB already holds (docs/cassandra.md: keep the maximum epoch).
+    latest = {
+        doc["_id"]: (doc.pop("latest_elements"), doc.pop("latest_elements_epoch"))
+        for doc in satellites.values()
+        if doc.get("latest_elements")
+    }
+
     summary: dict = {}
+    failed: set[int] = set()
     if session is not None:
         # Cassandra first: MongoDB's latest_elements_epoch must only point at an
         # element set that Cassandra really holds.
@@ -137,13 +152,12 @@ def ingest_celestrak(
         failed = cassandra.insert_element_sets(
             session, rows, settings.cassandra_write_concurrency
         )
-        for doc in satellites.values():
-            if doc["norad_id"] in failed:
-                doc.pop("latest_elements_epoch", None)
-        summary["element_sets"] = len(rows) - sum(
-            1 for r in rows if r["norad_id"] in failed
+        summary["element_sets"] = len(rows) - sum(1 for r in rows if r["norad_id"] in failed)
+        summary["element_sets_failed"] = len(failed)
+        log.info(
+            "cassandra: %d element sets written to %s, %d satellites failed",
+            summary["element_sets"], cassandra.ELEMENTS, len(failed),
         )
-        log.info("cassandra: %d element sets written, %d failed", summary["element_sets"], len(failed))
     else:
         log.warning("no Cassandra session: element sets not stored as history (FR-04)")
 
@@ -151,7 +165,37 @@ def ingest_celestrak(
     summary["satellites"] = upsert_many(
         db, "satellites", satellites.values(), unset_none=["constellation"]
     )
+    summary["latest_elements_updated"] = set_latest_elements(
+        db,
+        {
+            _id: value
+            for _id, value in latest.items()
+            if satellites[_id]["norad_id"] not in failed
+        },
+    )
     return summary
+
+
+def set_latest_elements(db: Database, latest: dict[str, tuple[dict, object]]) -> int:
+    """$set latest_elements and latest_elements_epoch only when the epoch is not older
+    than the stored one, so replaying an old snapshot never moves them back."""
+    ops = [
+        UpdateOne(
+            {
+                "_id": _id,
+                "$or": [
+                    {"latest_elements_epoch": {"$lte": epoch}},
+                    {"latest_elements_epoch": None},  # also matches a missing field
+                ],
+            },
+            {"$set": {"latest_elements": elements, "latest_elements_epoch": epoch}},
+        )
+        for _id, (elements, epoch) in latest.items()
+        if epoch is not None
+    ]
+    if not ops:
+        return 0
+    return db.satellites.bulk_write(ops, ordered=False).modified_count
 
 
 # ---------------------------------------------------------------- 3. satellites and launches
@@ -295,6 +339,8 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="write MongoDB only; skip the element-set history in Cassandra",
     )
+    ap.add_argument("--skip-ll2", action="store_true", help="skip Launch Library 2")
+    ap.add_argument("--skip-celestrak", action="store_true", help="skip CelesTrak")
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args(argv)
     logging.basicConfig(
@@ -326,7 +372,10 @@ def main(argv: list[str] | None = None) -> int:
         log.error("is it running? try: docker compose up -d mongodb")
         return 1
     try:
-        summary = run(settings, db, offline=args.offline, session=session)
+        summary = run(
+            settings, db, offline=args.offline, skip_ll2=args.skip_ll2,
+            skip_celestrak=args.skip_celestrak, session=session,
+        )
     except SourceError as exc:
         log.error("%s", exc)
         return 2

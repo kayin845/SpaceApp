@@ -207,11 +207,11 @@
 | --- | --- |
 | Actors | Primary: Scheduler |
 | Preconditions | • Tracked satellites exist in MongoDB.<br>• Each has at least one element set in Cassandra. |
-| Main Flow | 1. The Scheduler starts the propagation job.<br>2. The system reads the tracked satellites from MongoDB.<br>3. For each satellite, the system reads its latest element set from Cassandra.<br>4. On initial seed, the system computes the last and next 24 hours with SGP4. Each scheduled refresh computes the next 24 hours, including the current minute; retained rows provide the past track.<br>5. The system writes each minute prediction to positions_by_satellite_day and current_pos_by_satellite using (norad_id, UTC day), with a 14-day TTL from the write. |
+| Main Flow | 1. The Scheduler starts the propagation job.<br>2. The system reads the tracked satellites from MongoDB.<br>3. For each satellite, the system reads its latest element set from Cassandra.<br>4. On initial seed, the system computes the last and next 24 hours with SGP4. Each scheduled refresh computes the next 24 hours, including the current minute; retained rows provide the past track.<br>5. The system writes each minute prediction to positions_by_satellite_day using (norad_id, UTC day), with a 14-day TTL from the write. |
 | Alternative flows | 3a. The satellite has no element set: it is skipped and logged.<br>4a. Propagation fails (for example invalid or outdated elements): the satellite is skipped and logged. |
-| Postconditions | • positions_by_satellite_day and current_pos_by_satellite hold matching minute predictions for the rolling next 24 hours. |
+| Postconditions | • positions_by_satellite_day holds the minute predictions for the rolling next 24 hours. |
 | Databases | MongoDB, Cassandra |
-| Acceptance check | • Both position tables have 1,440 distinct ts values per tracked satellite for a complete seeded UTC day, with no future row shown as current. |
+| Acceptance check | • positions_by_satellite_day has 1,440 distinct ts values per tracked satellite for a complete seeded UTC day, with no future row shown as current. |
 
 ### UC-18
 
@@ -219,7 +219,7 @@
 | --- | --- |
 | Actors | Primary: User |
 | Preconditions | • The User is on a satellite page.<br>• Positions have been computed. |
-| Main flow | 1. The system queries current_pos_by_satellite for the satellite and current UTC day with ts <= the current minute and LIMIT 1, accepting the row only if ts equals that minute.<br>2. The system shows latitude, longitude and altitude.<br>3. When the User refreshes the page, the values update. |
+| Main flow | 1. The system queries positions_by_satellite_day for the satellite and current UTC day with ts <= the current minute, ORDER BY ts DESC and LIMIT 1, accepting the row only if ts equals that minute.<br>2. The system shows latitude, longitude and altitude.<br>3. When the User refreshes the page, the values update. |
 | Alternative flows | 1a. There is no row (the satellite is not tracked or not yet propagated): the system shows "Position not available". |
 | Databases | Cassandra |
 | Acceptance check | The satellite page shows three values, and they change when the page is refreshed a minute later. |

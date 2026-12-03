@@ -1,0 +1,25 @@
+{# FR-18 position tiles. Refreshed every minute by HTMX; the server only shows the
+   prediction for the current UTC minute ("Position not available" otherwise). #}
+<div id="position" hx-get="/satellites/{{ satellite._id | urlencode }}/position"
+     hx-trigger="every 60s" hx-swap="outerHTML" aria-live="polite">
+{% if position %}
+  {% set lat = position.lat_deg %}{% set lon = position.lon_deg %}
+  <div class="tiles">
+    <div class="tile"><div class="label">Latitude</div>
+      <div class="value">{{ "%.3f" | format(lat | abs) }}°<span class="muted unit"> {{ "N" if lat >= 0 else "S" }}</span></div></div>
+    <div class="tile"><div class="label">Longitude</div>
+      <div class="value">{{ "%.3f" | format(lon | abs) }}°<span class="muted unit"> {{ "E" if lon >= 0 else "W" }}</span></div></div>
+    <div class="tile"><div class="label">Altitude</div>
+      <div class="value">{{ "%.1f" | format(position.alt_km) }}<span class="muted unit"> km</span></div></div>
+    {% if position.speed_kms is not none %}
+    <div class="tile"><div class="label">Speed</div>
+      <div class="value">{{ "%.2f" | format(position.speed_kms) }}<span class="muted unit"> km/s</span></div></div>
+    {% endif %}
+  </div>
+  <p class="muted small">
+    As of {{ position.ts.strftime("%H:%M") }} UTC. Updates every minute.
+  </p>
+{% else %}
+  <p class="empty">{{ position_message or "Position not available" }}</p>
+{% endif %}
+</div>

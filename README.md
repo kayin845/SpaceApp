@@ -6,14 +6,20 @@ Browse launches and satellites, explore catalog relationships and ask questions 
 
 ```bash
 cp .env.example .env     # set passwords
-docker compose up        # four databases, the seeder, and the API
+docker compose up        # four databases, the seeder, the scheduler and the API
 ```
 
 Open **<http://127.0.0.1:8090>**
 
-Compose runs the seeder once MongoDB and Dgraph are healthy and ChromaDB has started,
-then starts the API. The seeder loads MongoDB, syncs Dgraph and indexes the catalog
-text and fact sheets in ChromaDB. The first run fetches data from the source APIs and
+Compose runs the seeder once MongoDB, Cassandra and Dgraph are healthy and ChromaDB has
+started, then starts the API and the scheduler. The seeder loads MongoDB, writes the
+element sets to Cassandra and propagates every tracked satellite (minute positions for
+the last and next 24 hours, and the passes over the demo observer), syncs Dgraph and
+indexes the catalog text and fact sheets in ChromaDB. Propagation writes about
+2.7 million position rows for the default groups (one row per satellite and minute).
+The scheduler then
+refreshes the element sets and the next 24 hours every hour, so positions and passes
+stay current. The first run fetches data from the source APIs and
 downloads the embedding model into the `hf_models` volume. Later runs can reuse the snapshots.
 Online seeding also saves the two historical ISRO OneWeb launches alongside
 the recent launch snapshots so an offline seed can reproduce the graph path.
@@ -30,6 +36,7 @@ each unavailable store while a service is starting or unreachable.
 
 ```bash
 docker compose logs -f seeder   # watch the ingestion summary
+docker compose logs -f scheduler   # hourly ingestion + propagation
 docker compose down             # stop; add -v to also drop the data
 ```
 
@@ -50,15 +57,15 @@ Run these commands from the repository root after creating `.env`. Open <http://
 
 ## Architecture
 
-Launch Library 2 and CelesTrak feed the MongoDB catalog. During seed, the Dgraph worker projects catalog records and relationships using the MongoDB IDs, and the Chroma workers index descriptions and fact sheets. The FastAPI gateway serves JSON and Jinja2 pages, with HTMX for partial page updates. Cassandra participates in the health check. Orbital history and propagation are planned.
+Launch Library 2 and CelesTrak feed the MongoDB catalog. During seed, the Dgraph worker projects catalog records and relationships using the MongoDB IDs, and the Chroma workers index descriptions and fact sheets. The FastAPI gateway serves JSON and Jinja2 pages, with HTMX for partial page updates. CelesTrak element sets are also stored as rows in Cassandra; the propagation job (SGP4 through Skyfield) reads the tracked set from MongoDB and the latest elements from Cassandra, and writes minute positions and observer passes back to Cassandra. The satellite page combines the MongoDB document with the Cassandra position, ground track and altitude history; the home page filters Cassandra passes by the satellites followed in Dgraph.
 
 ### Pages
 
 | | |
 | --- | --- |
-| `/` | Counts, demo sign-in, next launches, the satellites you follow |
+| `/` | Counts, demo sign-in, next launches, the satellites you follow and their passes in the next 24 hours |
 | `/launches`, `/launches/{id}` | List with provider and orbit filters; detail with deployed satellites |
-| `/satellites`, `/satellites/{id}` | Search by name and constellation; detail with orbit figures and Follow |
+| `/satellites`, `/satellites/{id}` | Search by name and constellation; detail with orbit figures, Follow, current position (refreshes every minute), ground track map and altitude chart |
 | `/agencies/{id}` | Details, statistics, five most recent launches |
 | `/pads` | Pads within a radius, on a map |
 | `/overview` | Launches per provider, constellations, ingestion quality |
@@ -71,8 +78,11 @@ Launch Library 2 and CelesTrak feed the MongoDB catalog. During seed, the Dgraph
 
 | Client operation | MongoDB | Dgraph | ChromaDB | Cassandra |
 | --- | --- | --- | --- | --- |
-| `python -m space_app.workers.seed` | create/update all collections, indexes, validators | upsert nodes, reconcile edges | upsert/delete changed chunks | not yet |
+| `python -m space_app.workers.seed` | create/update all collections, indexes, validators | upsert nodes, reconcile edges | upsert/delete changed chunks | create keyspace and tables; insert element sets, positions and passes |
+| `python -m space_app.workers.scheduler` | read tracked satellites, update `latest_elements` | — | — | insert element sets, next-24 h positions and passes; delete superseded passes |
 | Catalog pages and `GET /api/...` | read | — | — | — |
+| Satellite page, `GET /api/satellites/{id}/position\|track\|elements\|elements/history` | read the satellite | — | — | read |
+| Home page passes, `GET /api/users/{username}/passes` | read the user | read `follows` | — | read |
 | Follow / Unfollow (`POST /satellites/{id}/follow`) | read the satellite | create/delete a `follows` edge | — | — |
 | Home page, `GET /api/users/{username}/follows` | read the user | read `follows` | — | — |
 | `/graph`, `/graph/path`, `/api/graph/*` | — | read | — | — |
@@ -85,11 +95,33 @@ Evidence commands (each writes a JSON file with `--out`, run from the repo root)
 python -m space_app.workers.schema_evidence --out evidence/mongo_schema.json   # validators + unique keys
 python -m space_app.workers.mongo_evidence  --out evidence/mongo_explain.json  # explain() + P1-P6 output
 python -m space_app.workers.crud_demo       --out evidence/crud_demo.json      # four-store CRUD
+python -m space_app.workers.cassandra_evidence --out backend/evidence/cassandra.json  # tables, FR-04/17/18/20/24
 ```
 
 ## Orbital tracking
 
-Satellite detail displays the latest available orbital summary from MongoDB. The proposed Cassandra tables cover element history, minute positions and observer passes. The corresponding writers, tracking queries and page panels are pending. See the [Cassandra design](docs/cassandra.md).
+Cassandra holds the three tables of the [Cassandra design](docs/cassandra.md):
+
+| Table | Written by | Read by |
+| --- | --- | --- |
+| `orbital_elements_by_satellite_month` | ingestion (one row per downloaded element set) | propagation, altitude chart |
+| `positions_by_satellite_day` | propagation (one row per minute) | ground track; current position (`ts <= now ORDER BY ts DESC LIMIT 1`) |
+| `observations_by_observer_day` | propagation (passes above 10°) | home page passes |
+
+```bash
+python -m space_app.workers.propagate --initial      # last and next 24 h (what the seed runs)
+python -m space_app.workers.propagate                # next 24 h (what the scheduler runs)
+python -m space_app.workers.scheduler --once         # one ingestion + propagation cycle
+python -m space_app.queries.cli position 25544       # Q2 current minute
+python -m space_app.queries.cli track 25544          # Q1 ground track
+python -m space_app.queries.cli elements 25544       # Q3 newest element set
+python -m space_app.queries.cli history 25544        # Q4 altitude history
+python -m space_app.queries.cli passes --observer observer_gdl   # Q5 / next 24 h
+```
+
+The demo users share the observer `observer_gdl` (Guadalajara); pass times are shown in
+its local time zone. If Cassandra is down, the catalog pages keep working and the
+tracking panels show "not available" messages.
 
 ## Dgraph relationships
 
@@ -130,7 +162,7 @@ Sign in as a demo user on the home page, then open a satellite page to use
 | Runtime | Ollama for answer generation |
 
 `catalog_text` comes from `launches.mission.description` plus the agency and rocket
-descriptions. The fact-sheet worker builds satellite and constellation text from MongoDB. Stored metadata connects retrieved evidence to catalog pages for citations.
+descriptions. The fact-sheet worker builds satellite and constellation text from MongoDB, and adds each satellite's current altitude, two-week altitude trend and next pass over the demo observer from Cassandra. Stored metadata connects retrieved evidence to catalog pages for citations.
 
 From the repo root, install the Chroma worker dependencies in a Python 3.12
 environment and start the Chroma service. Initialize the catalog collections
@@ -163,8 +195,13 @@ python -m space_app.workers.fact_sheets --offline
 ```
 
 Use `--as-of YYYY-MM-DD` for a reproducible snapshot date during testing. The
-worker omits current altitude, altitude trends and passes until Cassandra
-supplies those figures.
+satellite sheets include current altitude, the two-week altitude trend and the next
+pass from Cassandra, ending with a "Tracking figures as of" line; a figure Cassandra
+cannot supply is left out, and `--no-cassandra` (or Cassandra being down) writes the
+MongoDB lines only. The seed builds the sheets after propagation, and the scheduler
+refreshes them every cycle so Ask answers "when does the ISS pass next?" with current
+data. Because the current altitude changes, every satellite sheet is re-embedded on
+each refresh (about 940 short texts).
 
 Test Ask retrieval against the indexed data with the cached model.
 

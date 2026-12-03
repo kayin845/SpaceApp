@@ -205,7 +205,7 @@ VALIDATORS: dict[str, dict] = {
             "_id": {"bsonType": "string", "pattern": "^user_"},
             "username": {"bsonType": "string", "pattern": "^[a-z0-9_]{3,20}$"},
             "display_name": {"bsonType": "string", "minLength": 1},
-            # shared with Cassandra passes_by_observer_day.observer_id (text)
+            # shared with Cassandra observations_by_observer_day.observer_id (text)
             "observer_id": {"bsonType": "string", "pattern": "^observer_[a-z0-9_]+$"},
             "settings": {
                 "bsonType": "object",

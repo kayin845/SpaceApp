@@ -4,13 +4,13 @@ CLI tool:
 
     python -m space_app.workers.seed            # snapshots only
     python -m space_app.workers.seed --online   # allow API calls
-    python -m space_app.workers.seed --drop     # reset MongoDB collections and Dgraph data
+    python -m space_app.workers.seed --drop     # reset MongoDB, Cassandra tables and Dgraph data
 
 Steps, in the order of the use case:
   1. Check that every store is reachable.
-  2. Create the collections and indexes.
-  3. Run ingestion.
-  4. Propagation and pass computation            -- Cassandra
+  2. Create the collections, indexes, keyspace and tables.
+  3. Run ingestion (MongoDB catalog, Cassandra element-set rows).
+  4. Propagation and pass computation            -- Cassandra (last and next 24 h)
   5. Graph sync and ChromaDB collections         -- Dgraph/ChromaDB
   6. Print a summary per store.
 """
@@ -33,9 +33,9 @@ from pymongo.errors import PyMongoError
 
 from ..config import Settings
 from ..sources.http_cache import SourceError
-from ..stores import dgraph, mongo
+from ..stores import cassandra, dgraph, mongo
 from ..workers import graph_sync
-from . import ingest
+from . import ingest, propagate
 
 log = logging.getLogger("seed")
 # MongoDB collections
@@ -56,13 +56,14 @@ DEMO_USERS = [
         "_id": "user_ana",
         "username": "ana",
         "display_name": "Ana Rivera",
-        # partition key of Cassandra passes_by_observer_day; same text value there
+        # partition key of Cassandra observations_by_observer_day; same text value there
         "observer_id": "observer_gdl",
         "settings": {
             "observer": {
                 "name": "Guadalajara, MX",
                 "location": {"type": "Point", "coordinates": [-103.3496, 20.6597]},
                 "altitude_m": 1566,
+                "timezone": "America/Mexico_City",  # pass times are shown in local time
             },
             "units": "metric",
         },
@@ -71,13 +72,14 @@ DEMO_USERS = [
         "_id": "user_ben",
         "username": "ben",
         "display_name": "Ben Osei",
-        # partition key of Cassandra passes_by_observer_day; same text value there
+        # partition key of Cassandra observations_by_observer_day; same text value there
         "observer_id": "observer_gdl",
         "settings": {
             "observer": {
                 "name": "Guadalajara, MX",
                 "location": {"type": "Point", "coordinates": [-103.3496, 20.6597]},
                 "altitude_m": 1566,
+                "timezone": "America/Mexico_City",  # pass times are shown in local time
             },
             "units": "metric",
         },
@@ -86,13 +88,14 @@ DEMO_USERS = [
         "_id": "user_mei",
         "username": "mei",
         "display_name": "Mei Tanaka",
-        # partition key of Cassandra passes_by_observer_day; same text value there
+        # partition key of Cassandra observations_by_observer_day; same text value there
         "observer_id": "observer_gdl",
         "settings": {
             "observer": {
                 "name": "Guadalajara, MX",
                 "location": {"type": "Point", "coordinates": [-103.3496, 20.6597]},
                 "altitude_m": 1566,
+                "timezone": "America/Mexico_City",  # pass times are shown in local time
             },
             "units": "metric",
         },
@@ -148,8 +151,11 @@ def chroma_reachable(settings: Settings, wait: float = CHROMA_WAIT_SECONDS) -> b
             time.sleep(1)
 
 
-def sync_chroma(settings: Settings, mongo_db: Database, online: bool) -> dict | str:
-    """Step 5: index catalog descriptions and fact sheets in Chroma."""
+def sync_chroma(
+    settings: Settings, mongo_db: Database, online: bool, cassandra_session=None
+) -> dict | str:
+    """Step 5: index catalog descriptions and fact sheets in Chroma. The satellite
+    sheets include the Cassandra figures written in step 4 (UC-32)."""
     try:
         from ..stores import chroma
         from . import fact_sheets, index_sync
@@ -168,7 +174,8 @@ def sync_chroma(settings: Settings, mongo_db: Database, online: bool) -> dict | 
     return {
         "catalog_text": index_sync.run(mongo_db, collections["catalog_text"], model),
         "fact_sheets": fact_sheets.run(
-            mongo_db, collections["fact_sheets"], model, datetime.now(timezone.utc).date()
+            mongo_db, collections["fact_sheets"], model, datetime.now(timezone.utc).date(),
+            cassandra_session=cassandra_session, settings=settings,
         ),
     }
 
@@ -183,13 +190,22 @@ def run(
     settings: Settings,
     mongo_db: Database,
     dgraph_client: DgraphClient,
+    cassandra_session=None,
     offline: bool = True,
     drop: bool = False,
 ) -> dict:
+    """cassandra_session: without one (tests, partial runs) the Cassandra steps are skipped."""
+    # step 2 (Cassandra): keyspace and the three tables, before any truncate
+    tables = None
+    if cassandra_session is not None:
+        tables = cassandra.ensure_schema(cassandra_session, settings)
+
     if drop:
         dgraph_client.drop_data(timeout=30)
         log.warning("dropped Dgraph data")
         drop_collections(mongo_db)
+        if cassandra_session is not None:
+            cassandra.truncate_all(cassandra_session)
 
     # step 2
     created = create_collections(mongo_db)
@@ -197,15 +213,40 @@ def run(
     validators = mongo.ensure_validators(mongo_db)
 
     # step 3
-    summary = ingest.run(settings, mongo_db, offline=offline)
+    summary = ingest.run(settings, mongo_db, offline=offline, session=cassandra_session)
+    element_sets = summary.pop("element_sets", None)
+    element_failures = summary.pop("element_sets_failed", 0)
 
     seed_constellation_operators(mongo_db)
     users = seed_users(mongo_db)
+
+    # step 4: positions for the last and next 24 hours and the passes over each
+    # observer; the users (observer_id + location) must exist first
+    cassandra_summary: dict | str = "skipped: no Cassandra session"
+    if cassandra_session is not None:
+        prop = propagate.run(
+            settings, mongo_db, cassandra_session,
+            hours_back=settings.track_hours_back,
+        )
+        # counts of what was written; COUNT(*) would be a full scan in Cassandra
+        cassandra_summary = {
+            "tables": tables,
+            "element_sets": element_sets,
+            "element_set_failures": element_failures,
+            "satellites_propagated": prop["satellites_propagated"],
+            "positions_written": prop["positions_written"],
+            "passes_written": prop["passes_written"],
+            "skipped": prop["skipped_no_elements"] + prop["skipped_errors"],
+            "observers": ", ".join(prop.get("observers", [])),
+            "propagation_seconds": prop["seconds"],
+        }
+
     dgraph.apply_schema(dgraph_client)
     graph_summary = graph_sync.run(mongo_db, dgraph_client)
 
     # step 5 (ChromaDB part)
-    chroma_summary = sync_chroma(settings, mongo_db, online=not offline)
+    chroma_summary = sync_chroma(settings, mongo_db, online=not offline,
+                                 cassandra_session=cassandra_session)
 
     return {
         "mongodb": {
@@ -216,7 +257,7 @@ def run(
             "users": users,
             **summary,
         },
-        "cassandra": "Not yet",
+        "cassandra": cassandra_summary,
         "dgraph": {"schema_applied": True, **graph_summary},
         "chromadb": chroma_summary,
     }
@@ -234,7 +275,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--drop",
         action="store_true",
-        help="drop the managed MongoDB collections and all Dgraph data first",
+        help="drop the managed MongoDB collections, truncate the Cassandra tables "
+        "and drop all Dgraph data first",
     )
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args(argv)
@@ -254,6 +296,16 @@ def main(argv: list[str] | None = None) -> int:
             str(exc).split(" (configured")[0],
         )
         log.error("start it with: docker compose up -d mongodb")
+        return 1
+
+    try:
+        cassandra_session = cassandra.get_session(settings, keyspace=False)
+    except Exception as exc:
+        log.error(
+            "Cassandra is not reachable at %s:%s: %s",
+            settings.cassandra_host, settings.cassandra_port, exc,
+        )
+        log.error("start it with: docker compose up -d cassandra (it needs about 90 s)")
         return 1
 
     dgraph_client = None
@@ -279,7 +331,8 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         summary = run(
-            settings, mongo_db, dgraph_client, offline=not args.online, drop=args.drop
+            settings, mongo_db, dgraph_client, cassandra_session,
+            offline=not args.online, drop=args.drop,
         )
     except (grpc.RpcError, DgraphConnectionError) as exc:
         log.error("Dgraph setup failed: %s", exc)
@@ -293,6 +346,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     finally:
         dgraph_client.close()
+        cassandra_session.cluster.shutdown()
 
     # step 6
     print("\nSeed summary")

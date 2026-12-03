@@ -44,6 +44,33 @@
   {% else %}
     <p class="empty">You don't follow any satellites yet. <a href="/satellites">Search satellites</a> and choose <strong>Follow</strong> on a satellite page.</p>
   {% endif %}
+
+  <h2>Your passes in the next 24 hours</h2>
+  {% if follows_error %}
+    <p class="empty">Upcoming passes are temporarily unavailable.</p>
+  {% elif passes %}
+    <p class="muted small">
+      Over {{ observer.name }}, above 10° elevation. Times are local ({{ observer.timezone }}).
+    </p>
+    <div class="scroll">
+      <table class="passes">
+        <thead><tr><th>Satellite</th><th>Rise</th><th>Highest point</th><th class="num">Max elevation</th><th>Set</th></tr></thead>
+        <tbody>
+        {% for p in passes %}
+          <tr>
+            <td><a href="/satellites/{{ p.satellite_id | urlencode }}">{{ p.sat_name or p.norad_id }}</a></td>
+            <td>{{ p.rise_ts_local.strftime("%a %H:%M") }}</td>
+            <td>{{ p.culminate_ts_local.strftime("%H:%M") if p.culminate_ts_local else "—" }}</td>
+            <td class="num">{{ "%.0f" | format(p.max_elev_deg) }}°</td>
+            <td>{{ p.set_ts_local.strftime("%H:%M") if p.set_ts_local else "—" }}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <p class="empty">{{ passes_message }}</p>
+  {% endif %}
 {% endif %}
 
 <h2>Next launches</h2>

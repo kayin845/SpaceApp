@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -161,7 +161,8 @@ def map_satcat(rec: dict, group: str) -> dict:
 
 
 def map_elements(rec: dict) -> dict:
-    """Summary of the latest element set (7.1.1). The full history belongs in Cassandra."""
+    """Summary of the latest element set (7.1.1). The full history lives in Cassandra
+    (orbital_elements_by_satellite_month, see element_row)."""
     mean_motion = _float(rec.get("MEAN_MOTION"))
     return {
         "epoch": parse_epoch(rec.get("EPOCH")),
@@ -186,26 +187,38 @@ def downloaded_at(snapshot: Path) -> datetime:
     return datetime.fromtimestamp(ms / 1000, tz=timezone.utc)
 
 
-# map_elements keys that are not Cassandra columns (kept on the MongoDB summary only)
-_MONGO_ONLY_ELEMENT_FIELDS = ("rev_at_epoch",)
-
-
 def element_row(rec: dict, fetched_at: datetime) -> dict | None:
-    """One GP record -> one current_orbital_by_satellite row (FR-04).
+    """One GP record -> one orbital_elements_by_satellite_month row (FR-04, UC-04).
 
-    Built from map_elements, the same mapping that fills satellites.latest_elements
-    in MongoDB, so every shared field has the same name, unit and value in both stores.
+    Column names follow docs/cassandra.md; the values come from map_elements, the same
+    mapping that fills satellites.latest_elements in MongoDB, so both stores hold the
+    identical numbers (MongoDB names in brackets):
+        mean_motion (mean_motion_rev_per_day), inclination (inclination_deg),
+        raan (ra_of_asc_node_deg), arg_pericenter (arg_of_pericenter_deg),
+        mean_anomaly (mean_anomaly_deg); the rest share the name.
+    `month` is the first day of the epoch's UTC month. fetched_at is the download
+    time of the snapshot, so replaying a saved response rewrites the same row.
     None when the record has no NORAD number or no epoch: neither key can be invented.
     """
-    elements = map_elements(rec)
-    if not rec.get("NORAD_CAT_ID") or elements["epoch"] is None:
+    e = map_elements(rec)
+    if not rec.get("NORAD_CAT_ID") or e["epoch"] is None:
         return None
-    for field in _MONGO_ONLY_ELEMENT_FIELDS:
-        elements.pop(field)
+    epoch = e["epoch"]
     return {
         "norad_id": int(rec["NORAD_CAT_ID"]),
-        **elements,
+        "month": date(epoch.year, epoch.month, 1),
+        "epoch": epoch,
+        "fetched_at": fetched_at,
+        "mean_motion": e["mean_motion_rev_per_day"],
+        "eccentricity": e["eccentricity"],
+        "inclination": e["inclination_deg"],
+        "raan": e["ra_of_asc_node_deg"],
+        "arg_pericenter": e["arg_of_pericenter_deg"],
+        "mean_anomaly": e["mean_anomaly_deg"],
+        "bstar": e["bstar"],
+        "mean_motion_dot": e["mean_motion_dot"],
+        "mean_motion_ddot": e["mean_motion_ddot"],
+        "mean_altitude_km": e["mean_altitude_km"],
         # exactly as received, so the SGP4 input can always be rebuilt
         "omm": json.dumps(rec, separators=(",", ":"), sort_keys=True),
-        "fetched_at": fetched_at,
     }
