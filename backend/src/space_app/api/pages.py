@@ -238,9 +238,6 @@ def _tracking(sat: dict) -> dict:
             "now": window["now"],
         }
         context["track_json"] = jsonable_encoder(context["track_json"])
-        context["track_points"] = len(window["past"]) + len(window["future"]) - (
-            1 if window["past"] and window["future"] else 0
-        )
     else:
         context["track_message"] = TRACK_UNAVAILABLE
     if history:

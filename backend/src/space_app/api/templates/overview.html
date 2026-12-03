@@ -5,7 +5,6 @@
 {% endblock %}
 {% block content %}
 <h1>Catalog overview</h1>
-<p class="sub">What the last ingestion run produced.</p>
 
 <h2>Upcoming launches by provider</h2>
 <div class="chart-wrap">
@@ -53,7 +52,7 @@
   <p class="empty">No constellations in the catalog.</p>
 {% endif %}
 
-<h2>Ingestion quality</h2>
+<h2>Catalog coverage</h2>
 <div class="card">
   <dl class="kv">
     <dt>Match status</dt>
@@ -64,10 +63,6 @@
     <dd>{{ quality.missing_elements }}</dd>
   </dl>
 </div>
-<p class="muted" style="margin-top:10px">
-  Few satellites match a launch because Launch Library 2 only serves the most recent
-  launches, while the tracked groups span decades.
-</p>
 
 <script id="provider-data" type="application/json">
   {{ chart_providers | tojson }}
