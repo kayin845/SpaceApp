@@ -31,6 +31,19 @@
   <p class="muted">
     Observer location: {{ user.settings.observer.name if user.settings and user.settings.observer else "not set" }}.
   </p>
+
+  <h2>Satellites you follow</h2>
+  {% if follows_error %}
+    <p role="alert">{{ follows_error }}</p>
+  {% elif followed %}
+    <ul class="followed">
+      {% for s in followed %}
+        <li><a href="/satellites/{{ s.xid | urlencode }}">{{ s.name }}</a></li>
+      {% endfor %}
+    </ul>
+  {% else %}
+    <p class="empty">You don't follow any satellites yet. <a href="/satellites">Search satellites</a> and choose <strong>Follow</strong> on a satellite page.</p>
+  {% endif %}
 {% endif %}
 
 <h2>Next launches</h2>

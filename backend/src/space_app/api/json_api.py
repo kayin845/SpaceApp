@@ -171,3 +171,26 @@ def constellations(db: Database = Depends(get_database)) -> list[dict]:
 @router.get("/users")
 def users(db: Database = Depends(get_database)) -> list[dict]:
     return catalog.demo_users(db)
+
+
+@router.get("/users/{username}/follows")
+def user_follows(username: str, db: Database = Depends(get_database)) -> dict:
+    """FR-23: the satellites a demo user follows, read from Dgraph."""
+    import grpc
+    from pydgraph.errors import ConnectionError as DgraphConnectionError
+
+    from ..queries import graph
+
+    user = catalog.get_user(db, username)
+    if user is None:
+        raise HTTPException(status_code=404, detail="user not found")
+    try:
+        with closing(dgraph.get_client(Settings())) as client:
+            followed = graph.followed_satellites(client, user["_id"])
+    except graph.DuplicateEntityError as exc:
+        raise HTTPException(status_code=409, detail="Multiple nodes share that account ID.") from exc
+    except (grpc.RpcError, DgraphConnectionError) as exc:
+        raise HTTPException(status_code=503, detail="The graph is temporarily unavailable.") from exc
+    if followed is None:
+        raise HTTPException(status_code=409, detail="The account is not synced to the graph yet.")
+    return {"username": username, "satellites": followed}

@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "_graph_links.html" import catalog_link with context %}
+{% from "_graph_diagram.html" import view_toggle, diagram_panel %}
 {% block title %}Shortest path · Space App{% endblock %}
 
 {% macro entity_select(id, label, results, selected) %}
@@ -56,7 +57,8 @@
   <p class="empty">These entities are not connected.</p>
 {% elif path and path.status == "connected" %}
   <h2>Path</h2>
-  <ol>
+  {{ view_toggle(diagram) }}
+  <ol id="graph-list-view">
     {% for node in path.nodes %}
       <li>
         <a href="/graph?xid={{ node.xid | urlencode }}">{{ node.name }}</a>
@@ -67,5 +69,6 @@
       </li>
     {% endfor %}
   </ol>
+  {{ diagram_panel(diagram) }}
 {% endif %}
 {% endblock %}

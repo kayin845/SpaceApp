@@ -60,6 +60,15 @@ query SatelliteFollow($user: string, $satellite: string) {
 }
 """
 
+FOLLOWED_SATELLITES = """
+query FollowedSatellites($user: string) {
+  user(func: eq(xid, $user), first: 2) @filter(type(User)) {
+    uid
+    follows (orderasc: name) @filter(type(Satellite)) { xid name }
+  }
+}
+"""
+
 PATH_ENDPOINTS = """
 query PathEndpoints($from: string, $to: string) {
   source(func: eq(xid, $from), first: 2) { uid types: dgraph.type }
@@ -140,6 +149,20 @@ def satellite_following(client: DgraphClient, user_xid: str, satellite_xid: str)
     result = _query(client, SATELLITE_FOLLOW, {"$user": user_xid, "$satellite": satellite_xid})
     nodes = _follow_nodes(result)
     return bool(nodes[0].get("selected")) if nodes is not None else None
+
+
+def followed_satellites(client: DgraphClient, user_xid: str) -> list[dict] | None:
+    """FR-23: the satellites a user follows, by name. None if the user is not in the graph."""
+    users = _query(client, FOLLOWED_SATELLITES, {"$user": user_xid})["user"]
+    if len(users) > 1:
+        raise DuplicateEntityError("The account has a duplicate catalog ID.")
+    if not users:
+        return None
+    return [
+        {"xid": row["xid"], "name": row.get("name") or row["xid"]}
+        for row in users[0].get("follows", [])
+        if row.get("xid")
+    ]
 
 
 def set_satellite_follow(
