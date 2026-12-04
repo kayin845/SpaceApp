@@ -9,7 +9,6 @@
   const css = getComputedStyle(document.documentElement);
   const token = (name, fallback) => css.getPropertyValue(name).trim() || fallback;
   const series = token("--series-1", "#2a78d6");
-  const muted = token("--muted", "#898781");
   const ink = token("--ink", "#0b0b0b");
 
   // [[lat, lon], ...] -> [[[lat, lon], ...], ...] split at the antimeridian
@@ -66,14 +65,6 @@
         { permanent: false }
       );
     bounds.push(data.current);
-  } else {
-    // no current-minute row: mark where the track meets "now" without claiming it is live
-    const last = data.past.length ? data.past[data.past.length - 1] : data.future[0];
-    if (last) {
-      L.circleMarker(last, { radius: 5, color: muted, weight: 2, fillOpacity: 0 })
-        .addTo(map)
-        .bindTooltip("position at the track's current minute");
-    }
   }
 
   if (bounds.length) {

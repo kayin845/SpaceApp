@@ -17,9 +17,7 @@
     {% endif %}
   </div>
   <p class="muted small">
-    As of {{ position.ts.strftime("%H:%M") }} UTC
-    {% if position.elements_epoch %}· computed from the element set of {{ position.elements_epoch.strftime("%Y-%m-%d %H:%M") }} UTC{% endif %}
-    · updates every minute.
+    As of {{ position.ts.strftime("%H:%M") }} UTC. Updates every minute.
   </p>
 {% else %}
   <p class="empty">{{ position_message or "Position not available" }}</p>

@@ -47,7 +47,7 @@
 
   <h2>Your passes in the next 24 hours</h2>
   {% if follows_error %}
-    <p class="empty">Passes need your followed satellites, which are unavailable right now.</p>
+    <p class="empty">Upcoming passes are temporarily unavailable.</p>
   {% elif passes %}
     <p class="muted small">
       Over {{ observer.name }}, above 10° elevation. Times are local ({{ observer.timezone }}).

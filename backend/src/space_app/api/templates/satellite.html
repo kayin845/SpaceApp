@@ -73,8 +73,7 @@
 <h2>Ground track</h2>
 {% if track_json %}
   <p class="sub small">
-    Last and next 24 hours, one point per minute ({{ track_points }} points).
-    <span class="legend"><span class="swatch swatch--past"></span>past</span>
+    <span class="legend"><span class="swatch swatch--past"></span>last 24 h</span>
     <span class="legend"><span class="swatch swatch--future"></span>next 24 h</span>
     <span class="legend"><span class="swatch swatch--now"></span>now</span>
   </p>
@@ -85,7 +84,7 @@
   <p class="empty">{{ track_message or "Track not available" }}</p>
 {% endif %}
 
-<h2>Altitude since collection started</h2>
+<h2>Altitude history</h2>
 {% if history_json %}
   <div class="chart-wrap">
     <div class="chart-box chart-box--short"><canvas id="altitude-chart" aria-describedby="altitude-table"></canvas></div>

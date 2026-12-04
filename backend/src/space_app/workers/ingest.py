@@ -83,8 +83,8 @@ def ingest_celestrak(
     is also written as a row of orbital_elements_by_satellite_month (FR-04, UC-04).
     """
     satellites: dict[str, dict] = {}
-    # (norad_id, epoch) -> row; a satellite in two groups is written once
-    element_rows: dict[tuple[int, object], dict] = {}
+    # A replay shares a key; a separate download of the same epoch gets its own row.
+    element_rows: dict[tuple[int, datetime, datetime], dict] = {}
     for group in settings.celestrak_groups:
         try:
             records = celestrak.fetch_satcat(settings, group, offline)
@@ -104,7 +104,8 @@ def ingest_celestrak(
                 row = celestrak.element_row(r, fetched_at)
                 # only the tracked set: SATCAT records of the same group
                 if row and row["norad_id"] in satcat_ids:
-                    element_rows.setdefault((row["norad_id"], row["epoch"]), row)
+                    key = (row["norad_id"], row["epoch"], row["fetched_at"])
+                    element_rows.setdefault(key, row)
         for rec in records:
             doc = celestrak.map_satcat(rec, group)
             latest = elements.get(doc["norad_id"])
@@ -114,6 +115,11 @@ def ingest_celestrak(
             prev = satellites.get(doc["_id"])
             if prev:
                 # the same object can appear in two groups
+                prev_epoch = prev.get("latest_elements_epoch")
+                epoch = doc.get("latest_elements_epoch")
+                if prev_epoch is not None and (epoch is None or prev_epoch > epoch):
+                    doc["latest_elements"] = prev["latest_elements"]
+                    doc["latest_elements_epoch"] = prev_epoch
                 if prev.get("constellation") and not doc.get("constellation"):
                     doc["constellation"] = prev["constellation"]
                 doc["source_groups"] = sorted(
