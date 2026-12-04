@@ -112,6 +112,7 @@ services:
       CASSANDRA_PORT: ${CASSANDRA_PORT:-9042}
       CASSANDRA_KEYSPACE: ${CASSANDRA_KEYSPACE:-space_app}
       CASSANDRA_WRITE_CONCURRENCY: ${CASSANDRA_WRITE_CONCURRENCY:-64}
+      PROPAGATE_WORKERS: ${PROPAGATE_WORKERS:-}
       TRACK_HOURS_BACK: ${TRACK_HOURS_BACK:-24}
       TRACK_HOURS_AHEAD: ${TRACK_HOURS_AHEAD:-24}
       MIN_ELEVATION_DEG: ${MIN_ELEVATION_DEG:-10}
@@ -144,9 +145,10 @@ services:
         condition: service_started
 
   # ----------------------------------------------------------- scheduler
-  # Keeps tracking live after the seed: every SCHEDULER_INTERVAL_MINUTES it
-  # ingests CelesTrak (2-hour snapshot cache), propagates the next 24 hours and
-  # refreshes the satellite fact sheets in ChromaDB with the Cassandra figures.
+  # Keeps tracking live after the seed. It waits one interval first (the seed has
+  # just propagated), then every SCHEDULER_INTERVAL_MINUTES ingests CelesTrak
+  # (2-hour snapshot cache) and writes the missing minutes of the next 24 hours;
+  # every FACT_SHEETS_EVERY_CYCLES cycles it also refreshes the ChromaDB fact sheets.
   scheduler:
     build:
       context: ./backend
@@ -158,10 +160,13 @@ services:
       CASSANDRA_PORT: ${CASSANDRA_PORT:-9042}
       CASSANDRA_KEYSPACE: ${CASSANDRA_KEYSPACE:-space_app}
       CASSANDRA_WRITE_CONCURRENCY: ${CASSANDRA_WRITE_CONCURRENCY:-64}
+      PROPAGATE_WORKERS: ${PROPAGATE_WORKERS:-}
       TRACK_HOURS_AHEAD: ${TRACK_HOURS_AHEAD:-24}
       MIN_ELEVATION_DEG: ${MIN_ELEVATION_DEG:-10}
       OBSERVER_ID: ${OBSERVER_ID:-observer_gdl}
       SCHEDULER_INTERVAL_MINUTES: ${SCHEDULER_INTERVAL_MINUTES:-60}
+      SCHEDULER_FIRST_DELAY_MINUTES: ${SCHEDULER_FIRST_DELAY_MINUTES:-60}
+      FACT_SHEETS_EVERY_CYCLES: ${FACT_SHEETS_EVERY_CYCLES:-6}
       OBSERVER_TZ: ${OBSERVER_TZ:-America/Mexico_City}
       CHROMA_HOST: chromadb
       CHROMA_PORT: "8000"
@@ -192,6 +197,7 @@ services:
       CASSANDRA_PORT: ${CASSANDRA_PORT:-9042}
       CASSANDRA_KEYSPACE: ${CASSANDRA_KEYSPACE:-space_app}
       CASSANDRA_WRITE_CONCURRENCY: ${CASSANDRA_WRITE_CONCURRENCY:-64}
+      PROPAGATE_WORKERS: ${PROPAGATE_WORKERS:-}
       TRACK_HOURS_BACK: ${TRACK_HOURS_BACK:-24}
       TRACK_HOURS_AHEAD: ${TRACK_HOURS_AHEAD:-24}
       MIN_ELEVATION_DEG: ${MIN_ELEVATION_DEG:-10}

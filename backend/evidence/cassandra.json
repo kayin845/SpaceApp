@@ -1,0 +1,142 @@
+{
+  "recorded_at": "2026-12-03T02:19:36.819131+00:00",
+  "keyspace": "space_app",
+  "tables": {
+    "ground_track_between_2_times": {
+      "partition_key": [
+        "norad_id",
+        "day"
+      ],
+      "clustering": [
+        "ts ASC"
+      ],
+      "columns": {
+        "alt_km": "double",
+        "day": "date",
+        "lat_deg": "double",
+        "lon_deg": "double",
+        "norad_id": "int",
+        "speed_kms": "double",
+        "ts": "timestamp"
+      }
+    },
+    "current_pos_by_satellite": {
+      "partition_key": [
+        "norad_id"
+      ],
+      "clustering": [
+        "ts DESC"
+      ],
+      "columns": {
+        "alt_km": "double",
+        "day": "date",
+        "lat_deg": "double",
+        "lon_deg": "double",
+        "norad_id": "int",
+        "speed_kms": "double",
+        "ts": "timestamp"
+      }
+    },
+    "current_orbital_by_satellite": {
+      "partition_key": [
+        "norad_id"
+      ],
+      "clustering": [
+        "epoch DESC"
+      ],
+      "columns": {
+        "arg_of_pericenter_deg": "double",
+        "bstar": "double",
+        "eccentricity": "double",
+        "epoch": "timestamp",
+        "fetched_at": "timestamp",
+        "inclination_deg": "double",
+        "mean_altitude_km": "double",
+        "mean_anomaly_deg": "double",
+        "mean_motion_ddot": "double",
+        "mean_motion_dot": "double",
+        "mean_motion_rev_per_day": "double",
+        "norad_id": "int",
+        "omm": "text",
+        "ra_of_asc_node_deg": "double"
+      }
+    },
+    "passes_by_observer_day": {
+      "partition_key": [
+        "observer_id",
+        "day"
+      ],
+      "clustering": [
+        "rise_ts ASC",
+        "norad_id ASC"
+      ],
+      "columns": {
+        "culminate_ts": "timestamp",
+        "day": "date",
+        "max_elev_deg": "double",
+        "norad_id": "int",
+        "observer_id": "text",
+        "rise_ts": "timestamp",
+        "sat_name": "text",
+        "set_ts": "timestamp"
+      }
+    }
+  },
+  "names shared with MongoDB": {
+    "element columns also in satellites.latest_elements": [
+      "arg_of_pericenter_deg",
+      "bstar",
+      "eccentricity",
+      "epoch",
+      "inclination_deg",
+      "mean_altitude_km",
+      "mean_anomaly_deg",
+      "mean_motion_ddot",
+      "mean_motion_dot",
+      "mean_motion_rev_per_day",
+      "norad_id",
+      "ra_of_asc_node_deg"
+    ],
+    "element columns missing from MongoDB (should be empty)": []
+  },
+  "satellite": 25544,
+  "FR-04 element sets stored": 1,
+  "FR-04 newest element set": {
+    "epoch": "2026-12-02T19:29:51.131000+00:00",
+    "fetched_at": "2026-12-03T02:11:46.929000+00:00",
+    "mean_altitude_km": 417.627,
+    "inclination_deg": 51.6311
+  },
+  "FR-17 minutes today, ground_track_between_2_times": 1440,
+  "FR-17 minutes today, current_pos_by_satellite": 1440,
+  "FR-18 current-minute position": {
+    "ts": "2026-12-03T02:19:00+00:00",
+    "lat_deg": 25.76301,
+    "lon_deg": -124.8443,
+    "alt_km": 415.748,
+    "speed_kms": 7.6669
+  },
+  "FR-24 passes today, per observer": {
+    "observer_gdl": {
+      "count": 2,
+      "first": [
+        {
+          "rise_ts": "2026-12-03T15:41:50.586000+00:00",
+          "norad_id": 25544,
+          "sat_name": "ISS (ZARYA)",
+          "culminate_ts": "2026-12-03T15:44:55.657000+00:00",
+          "set_ts": "2026-12-03T15:48:01.112000+00:00",
+          "max_elev_deg": 35.7
+        },
+        {
+          "rise_ts": "2026-12-03T23:56:21.869000+00:00",
+          "norad_id": 25544,
+          "sat_name": "ISS (ZARYA)",
+          "culminate_ts": "2026-12-03T23:58:40.489000+00:00",
+          "set_ts": "2026-12-04T00:00:59.092000+00:00",
+          "max_elev_deg": 17.43
+        }
+      ]
+    }
+  }
+}

@@ -22,8 +22,20 @@ Workflow:
 The seed (and --initial) also computes the past TRACK_HOURS_BACK hours of positions
 and passes, so the "last 24 h" of the ground track and today's passes exist right
 after a fresh seed (FR-07, FR-24, UC-17 step 4).
-A scheduled refresh computes only the next 24 hours; retained rows give the past. A satellite without an element set, or whose
-elements SGP4 rejects, is skipped and logged (UC-17 3a, 4a).
+A scheduled refresh computes the next 24 hours and, with --incremental, writes only
+the minutes after the last stored one when the element set has not changed;
+retained rows give the past. A satellite without an element set, or whose elements
+SGP4 rejects, is skipped and logged (UC-17 3a, 4a).
+
+Speed (the rows written are the same as a one-row-at-a-time job would write):
+  * SGP4 and the pass search run in PROPAGATE_WORKERS processes; the main process
+    only reads element sets and sends writes.
+  * Minute rows go out as unlogged batches of one (norad_id, day) partition,
+    POSITION_BATCH_ROWS rows each, sent asynchronously with a bounded window, so
+    Cassandra writes while the next satellite is computed.
+  * Passes: the observer's elevation is computed for the whole minute grid with
+    NumPy, and skyfield's exact find_events runs only on the short windows where the
+    satellite comes within PASS_MARGIN_DEG of the minimum elevation.
 """
 
 from __future__ import annotations
@@ -32,10 +44,13 @@ import argparse
 import json
 import logging
 import math
+import multiprocessing
 import sys
 import time
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from itertools import repeat
 from typing import Iterable, Sequence
 
 from ..config import Settings
@@ -43,6 +58,11 @@ from ..config import Settings
 log = logging.getLogger("propagate")
 
 RISE, CULMINATE, SET = 0, 1, 2  # skyfield find_events codes
+# A pass is searched exactly only where the minute samples come within this margin of
+# the minimum elevation. Near the horizon a satellite's elevation changes far less
+# than 3 degrees per minute, so a pass cannot fall between two samples unseen.
+PASS_MARGIN_DEG = 3.0
+PASS_PAD = timedelta(minutes=3)
 
 
 # ---------------------------------------------------------------- pure helpers (no skyfield)
@@ -62,6 +82,35 @@ class PassEvents:
     rise: datetime
     culminations: list[datetime]
     set: datetime
+
+
+def runs_of_true(mask: Sequence[bool]) -> list[tuple[int, int]]:
+    """Inclusive (first, last) index ranges where mask is true."""
+    runs, start = [], None
+    for i, v in enumerate(mask):
+        if v and start is None:
+            start = i
+        elif not v and start is not None:
+            runs.append((start, i - 1))
+            start = None
+    if start is not None:
+        runs.append((start, len(mask) - 1))
+    return runs
+
+
+def pass_windows(
+    near: Sequence[bool], grid: Sequence[datetime], pad: timedelta = PASS_PAD
+) -> list[tuple[datetime, datetime]]:
+    """Search windows around the minutes flagged `near`, padded, clipped to the grid
+    and merged where they touch."""
+    windows: list[list[datetime]] = []
+    for i, j in runs_of_true(near):
+        start, end = max(grid[0], grid[i] - pad), min(grid[-1], grid[j] + pad)
+        if windows and start <= windows[-1][1]:
+            windows[-1][1] = max(windows[-1][1], end)
+        else:
+            windows.append([start, end])
+    return [(a, b) for a, b in windows]
 
 
 def group_events(times: Sequence[datetime], codes: Sequence[int]) -> list[PassEvents]:
@@ -139,12 +188,12 @@ def build_satellite(element_row: dict, ts):
     return EarthSatellite.from_satrec(satrec, ts)
 
 
-def propagate_positions(sat, ts, grid: list[datetime]) -> dict | None:
+def propagate_positions(sat, ts, grid: list[datetime], t_grid=None) -> dict | None:
     """Sub-satellite point, altitude and speed for every minute; None if SGP4 fails."""
     import numpy as np
     from skyfield.api import wgs84
 
-    t = ts.from_datetimes(grid)
+    t = t_grid if t_grid is not None else ts.from_datetimes(grid)
     geocentric = sat.at(t)
     sub = wgs84.subpoint_of(geocentric)
     lat = sub.latitude.degrees
@@ -156,7 +205,8 @@ def propagate_positions(sat, ts, grid: list[datetime]) -> dict | None:
     return {"lat": lat, "lon": lon, "alt": alt, "speed": speed}
 
 
-def compute_passes(sat, observer, ts, start: datetime, end: datetime, min_elev: float) -> list[dict]:
+def exact_passes(sat, observer, ts, start: datetime, end: datetime, min_elev: float) -> list[dict]:
+    """skyfield's find_events over [start, end]: complete passes with exact times."""
     t_events, codes = sat.find_events(
         observer, ts.from_datetime(start), ts.from_datetime(end), altitude_degrees=min_elev
     )
@@ -177,6 +227,90 @@ def compute_passes(sat, observer, ts, start: datetime, end: datetime, min_elev: 
     return passes
 
 
+def compute_passes(sat, observer, ts, grid: list[datetime], t_grid, min_elev: float) -> list[dict]:
+    """Passes over the grid's span: NumPy elevation at every minute picks the windows,
+    find_events gives the exact times inside them."""
+    elev = (sat - observer).at(t_grid).altaz()[0].degrees
+    near = elev > (min_elev - PASS_MARGIN_DEG)
+    found: dict[datetime, dict] = {}
+    for start, end in pass_windows(near, grid):
+        for p in exact_passes(sat, observer, ts, start, end, min_elev):
+            found.setdefault(p["rise_ts"], p)
+    return [found[k] for k in sorted(found)]
+
+
+# ---------------------------------------------------------------- worker processes
+_W: dict = {}  # per-process state: timescale, grid, observers
+
+
+def _init_worker(grid: list[datetime], observers_spec: list[tuple], min_elev: float) -> None:
+    from skyfield.api import load, wgs84
+
+    ts = load.timescale()  # built-in leap-second and Delta T tables, no download
+    _W.update(
+        ts=ts, grid=grid, t_grid=ts.from_datetimes(grid), min_elev=min_elev,
+        observers=[(oid, wgs84.latlon(lat, lon, elevation_m=alt))
+                   for oid, lat, lon, alt in observers_spec],
+    )
+
+
+def _compute(job: tuple) -> tuple:
+    """(norad, omm) -> (norad, arrays or None, error text, {observer_id: passes})."""
+    import numpy as np
+
+    norad, omm = job
+    try:
+        sat = build_satellite({"omm": omm}, _W["ts"])
+        pos = propagate_positions(sat, _W["ts"], _W["grid"], _W["t_grid"])
+    except Exception as exc:  # malformed OMM, SGP4 init errors
+        return norad, None, f"{type(exc).__name__}: {exc}", {}
+    if pos is None:
+        return norad, None, "SGP4 error", {}
+    arrays = {
+        "lat": np.round(pos["lat"], 5), "lon": np.round(pos["lon"], 5),
+        "alt": np.round(pos["alt"], 3), "speed": np.round(pos["speed"], 4),
+    }
+    passes = {}
+    for oid, observer in _W["observers"]:
+        try:
+            passes[oid] = compute_passes(sat, observer, _W["ts"], _W["grid"], _W["t_grid"], _W["min_elev"])
+        except Exception as exc:  # positions are still good
+            log.warning("NORAD %s: pass search failed for %s: %s", norad, oid, exc)
+    return norad, arrays, None, passes
+
+
+def _results(jobs: list[tuple], workers: int, init_args: tuple):
+    """Computed results in job order, from a process pool or in this process."""
+    if workers <= 1 or len(jobs) < 2:
+        _init_worker(*init_args)
+        for job in jobs:
+            yield _compute(job)
+        return
+    # spawn: the parent holds Cassandra and MongoDB driver threads, which fork would copy
+    ctx = multiprocessing.get_context("spawn")
+    with ProcessPoolExecutor(max_workers=workers, mp_context=ctx,
+                             initializer=_init_worker, initargs=init_args) as pool:
+        yield from pool.map(_compute, jobs, chunksize=4)
+
+
+def _first_new_index(session, norad: int, grid: list[datetime], epoch: datetime) -> int:
+    """Incremental mode: index of the first minute to write. Minutes up to the last
+    stored one are kept when they came from the same element set; otherwise 0."""
+    from ..stores import cassandra
+
+    last = None
+    for day in sorted({grid[-1].date(), (grid[-1] - timedelta(days=1)).date()}, reverse=True):
+        last = cassandra.last_position(session, norad, day)
+        if last:
+            break
+    if not last or last.get("elements_epoch") != epoch or last["ts"] < grid[0]:
+        return 0
+    for k, t in enumerate(grid):
+        if t > last["ts"]:
+            return k
+    return len(grid)
+
+
 # ---------------------------------------------------------------- the job
 def run(
     settings: Settings,
@@ -188,9 +322,9 @@ def run(
     hours_back: int | None = None,
     hours_ahead: int | None = None,
     passes: bool = True,
+    incremental: bool = False,
+    workers: int | None = None,
 ) -> dict:
-    from skyfield.api import load, wgs84
-
     from ..stores import cassandra
 
     now = floor_minute(now or datetime.now(timezone.utc))
@@ -199,92 +333,87 @@ def run(
     generated_at = wall.replace(microsecond=wall.microsecond // 1000 * 1000)
     hours_back = settings.track_hours_back if hours_back is None else hours_back
     hours_ahead = settings.track_hours_ahead if hours_ahead is None else hours_ahead
+    workers = settings.propagate_workers if workers is None else workers
     grid = time_grid(now, hours_back, hours_ahead)
+    days = [t.date() for t in grid]
     # Passes cover the same window as the positions: on the seed the past hours too,
     # so today's partition has rise/culminate/set rows whatever the seed time (FR-24);
     # the home page shows only those still to come.
-    pass_start = now - timedelta(hours=hours_back)
-    pass_end = now + timedelta(hours=hours_ahead)
+    pass_start, pass_end = grid[0], grid[-1]
     concurrency = settings.cassandra_write_concurrency
 
-    ts = load.timescale()  # built-in leap-second and Delta T tables, no download
-    observers = [
-        (o["observer_id"], wgs84.latlon(o["lat"], o["lon"], elevation_m=o["alt_m"]))
-        for o in (load_observers(db, settings) if passes else [])
-    ]
+    observers = load_observers(db, settings) if passes else []
+    observers_spec = [(o["observer_id"], o["lat"], o["lon"], o["alt_m"]) for o in observers]
 
     summary = {
         "satellites_propagated": 0,
         "skipped_no_elements": 0,
         "skipped_errors": 0,
         "positions_written": 0,
+        "positions_kept": 0,
         "passes_written": 0,
         "passes_replaced": 0,
+        "passes_unchanged": 0,
     }
-    pass_rows: dict[str, list[dict]] = {oid: [] for oid, _ in observers}
-    pass_ids = []
     tracked = load_tracked(db, norad_ids, limit)
     log.info(
-        "propagating %d satellites, %d minutes each (%s to %s)",
-        len(tracked), len(grid), grid[0].isoformat(), grid[-1].isoformat(),
+        "propagating %d satellites, %d minutes each (%s to %s), %d worker process(es)%s",
+        len(tracked), len(grid), grid[0].isoformat(), grid[-1].isoformat(), workers,
+        ", incremental" if incremental else "",
     )
     started = time.monotonic()
 
-    for i, s in enumerate(tracked, 1):
+    # newest element set of each satellite (one partition read each)
+    jobs, meta = [], {}
+    for s in tracked:
         norad = s["norad_id"]
         element = cassandra.latest_element_set(session, norad, s.get("latest_elements_epoch"))
         if element is None:
             summary["skipped_no_elements"] += 1
-            log.info("NORAD %s: no element set in Cassandra, skipped", norad)
+            log.info("NORAD %s (%s): no element set in Cassandra, skipped", norad, s.get("name"))
             continue
-        try:
-            sat = build_satellite(element, ts)
-            pos = propagate_positions(sat, ts, grid)
-        except Exception as exc:  # malformed OMM, SGP4 init errors
-            pos, err = None, exc
-        else:
-            err = None
-        if pos is None:
-            summary["skipped_errors"] += 1
-            log.warning("NORAD %s: propagation failed (%s), skipped", norad, err or "SGP4 error")
-            continue
+        jobs.append((norad, element["omm"]))
+        meta[norad] = (s.get("name"), element["epoch"])
 
-        rows = [
-            {
-                "norad_id": norad,
-                "day": t.date(),
-                "ts": t,
-                "lat_deg": round(float(pos["lat"][k]), 5),
-                "lon_deg": round(float(pos["lon"][k]), 5),
-                "alt_km": round(float(pos["alt"][k]), 3),
-                "speed_kms": round(float(pos["speed"][k]), 4),
-                "elements_epoch": element["epoch"],
-                "generated_at": generated_at,
-            }
-            for k, t in enumerate(grid)
-        ]
-        summary["positions_written"] += cassandra.insert_positions(session, rows, concurrency)
+    writer = cassandra.AsyncWriter(session, window=concurrency)
+    pass_rows: dict[str, list[dict]] = {oid: [] for oid, *_ in observers_spec}
+    pass_ids = []
+    init_args = (grid, observers_spec, settings.min_elevation_deg)
+    for i, (norad, arrays, error, sat_passes) in enumerate(_results(jobs, workers, init_args), 1):
+        name, epoch = meta[norad]
+        if arrays is None:
+            summary["skipped_errors"] += 1
+            log.warning("NORAD %s: propagation failed (%s), skipped", norad, error)
+            continue
+        first = _first_new_index(session, norad, grid, epoch) if incremental else 0
+        params = list(zip(
+            repeat(norad), days[first:], grid[first:],
+            arrays["lat"][first:].tolist(), arrays["lon"][first:].tolist(),
+            arrays["alt"][first:].tolist(), arrays["speed"][first:].tolist(),
+            repeat(epoch), repeat(generated_at),
+        ))
+        cassandra.submit_positions(writer, params, cassandra.day_chunks(days[first:]))
+        summary["positions_kept"] += first
         summary["satellites_propagated"] += 1
 
-        for observer_id, observer in observers:
-            for p in compute_passes(sat, observer, ts, pass_start, pass_end, settings.min_elevation_deg):
-                pass_rows[observer_id].append(
-                    {
-                        "observer_id": observer_id,
-                        "day": p["rise_ts"].date(),
-                        "norad_id": norad,
-                        "sat_name": s.get("name"),  # copy of satellites.name
-                        "generated_at": generated_at,
-                        **p,
-                    }
-                )
-        if observers:
+        for oid, found in sat_passes.items():
+            for p in found:
+                pass_rows[oid].append({
+                    "observer_id": oid, "day": p["rise_ts"].date(), "norad_id": norad,
+                    "sat_name": name,  # copy of satellites.name
+                    "generated_at": generated_at, **p,
+                })
+        if observers_spec:
             pass_ids.append(norad)
+        if i % 100 == 0:
+            log.info("%d/%d satellites, %.0f s", i, len(jobs), time.monotonic() - started)
 
-        if i % 50 == 0:
-            log.info("%d/%d satellites, %.0f s", i, len(tracked), time.monotonic() - started)
+    written = writer.flush()
+    summary["positions_written"] = written["ok"]
+    summary["position_rows_failed"] = written["failed"]
+    summary["position_batches"] = written["statements"]
 
-    for observer_id, _ in observers:
+    for observer_id, *_ in observers_spec:
         if not pass_ids:
             break
         result = cassandra.replace_passes(
@@ -292,9 +421,10 @@ def run(
         )
         summary["passes_written"] += result["written"]
         summary["passes_replaced"] += result["deleted"]
-    summary["observers"] = [oid for oid, _ in observers]
-
+        summary["passes_unchanged"] += result["unchanged"]
+    summary["observers"] = [oid for oid, *_ in observers_spec]
     summary["seconds"] = round(time.monotonic() - started, 1)
+    log.info("propagation finished in %.0f s", summary["seconds"])
     return summary
 
 
@@ -309,6 +439,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--hours-back", type=int, help="override the past window (default 0, or TRACK_HOURS_BACK with --initial)")
     ap.add_argument("--hours-ahead", type=int, help="default TRACK_HOURS_AHEAD (24)")
     ap.add_argument("--no-passes", action="store_true", help="positions only")
+    ap.add_argument(
+        "--incremental", action="store_true",
+        help="write only minutes after the last stored one when the element set is unchanged",
+    )
+    ap.add_argument("--workers", type=int, help="processes for SGP4 (default PROPAGATE_WORKERS)")
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args(argv)
     logging.basicConfig(
@@ -344,6 +479,8 @@ def main(argv: list[str] | None = None) -> int:
             ),
             hours_ahead=args.hours_ahead,
             passes=not args.no_passes,
+            incremental=args.incremental,
+            workers=args.workers,
         )
     finally:
         session.cluster.shutdown()

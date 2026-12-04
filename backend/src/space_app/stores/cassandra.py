@@ -22,6 +22,7 @@ with MongoDB's (tz-aware) values.
 from __future__ import annotations
 
 import logging
+import threading
 from datetime import date, datetime, timedelta, timezone
 from typing import Iterable, Sequence
 
@@ -34,6 +35,11 @@ from ..config import Settings
 log = logging.getLogger(__name__)
 
 TTL_14_DAYS = 14 * 24 * 3600  # positions and passes expire 14 days after each write
+
+# Rows per unlogged batch. Every batch holds rows of one (norad_id, day) partition,
+# which Cassandra applies as a single mutation. 40 minute rows are about 4 KB, under
+# the default batch_size_warn_threshold (5 KB) and far under the 50 KB failure limit.
+POSITION_BATCH_ROWS = 40
 
 POSITIONS = "positions_by_satellite_day"
 ELEMENTS = "orbital_elements_by_satellite_month"
@@ -139,6 +145,12 @@ STATEMENTS = {
     "track": (
         f"SELECT ts, lat_deg, lon_deg, alt_km, speed_kms FROM {POSITIONS} "
         "WHERE norad_id = ? AND day = ? AND ts >= ? AND ts < ?"
+    ),
+    # last stored minute of a partition and the element set it came from (the
+    # scheduler writes only what is missing after it)
+    "last_position": (
+        f"SELECT ts, elements_epoch FROM {POSITIONS} "
+        "WHERE norad_id = ? AND day = ? ORDER BY ts DESC LIMIT 1"
     ),
     # Q2 current position: same partition, read backwards from the current minute.
     # The table clusters ts ASC, so without ORDER BY ts DESC, LIMIT 1 would return the
@@ -370,11 +382,125 @@ def insert_element_sets(
     return {rows[i]["norad_id"] for i in failed}
 
 
+class AsyncWriter:
+    """Sends statements with execute_async, at most `window` in flight at once.
+
+    submit() returns at once unless the window is full, so the caller computes the
+    next satellite while earlier batches are being written. A write that times out
+    is retried once (every write here is idempotent: same key, same values); other
+    failures are counted and the run continues. flush() waits for everything sent.
+    Callbacks run on the driver's I/O thread, so they only update counters.
+    """
+
+    RETRYABLE = ("WriteTimeout", "OperationTimedOut", "Unavailable", "OverloadedErrorMessage")
+
+    def __init__(self, session: Session, window: int = 64, retries: int = 1):
+        self.session = session
+        self.window = window
+        self.retries = retries
+        self._slots = threading.BoundedSemaphore(window)
+        self._idle = threading.Condition()
+        self._pending = 0
+        self.rows_ok = 0
+        self.rows_failed = 0
+        self.statements = 0
+        self.first_error: Exception | None = None
+
+    def submit(self, statement, n_rows: int) -> None:
+        self._slots.acquire()  # blocks only while `window` statements are in flight
+        with self._idle:
+            self._pending += 1
+        self.statements += 1
+        self._send(statement, n_rows, self.retries)
+
+    def _send(self, statement, n_rows: int, retries_left: int) -> None:
+        try:
+            future = self.session.execute_async(statement)
+        except Exception as exc:  # e.g. no host available
+            self._finish(failed=n_rows, error=exc)
+            return
+        future.add_callbacks(
+            self._done, self._failed,
+            callback_args=(n_rows,), errback_args=(statement, n_rows, retries_left),
+        )
+
+    def _done(self, _result, n_rows: int) -> None:
+        self._finish(ok=n_rows)
+
+    def _failed(self, exc, statement, n_rows: int, retries_left: int) -> None:
+        if retries_left and type(exc).__name__ in self.RETRYABLE:
+            self._send(statement, n_rows, retries_left - 1)  # non-blocking, safe here
+            return
+        self._finish(failed=n_rows, error=exc)
+
+    def _finish(self, ok: int = 0, failed: int = 0, error: Exception | None = None) -> None:
+        with self._idle:
+            self.rows_ok += ok
+            self.rows_failed += failed
+            if error is not None and self.first_error is None:
+                self.first_error = error
+            self._pending -= 1
+            if not self._pending:
+                self._idle.notify_all()
+        self._slots.release()
+
+    def flush(self) -> dict:
+        with self._idle:
+            while self._pending:
+                self._idle.wait()
+        if self.rows_failed:
+            log.warning(
+                "%d rows in failed writes, first error: %s",
+                self.rows_failed, str(self.first_error)[:200],
+            )
+        return {"ok": self.rows_ok, "failed": self.rows_failed, "statements": self.statements}
+
+
+def day_chunks(days: Sequence[date], size: int = POSITION_BATCH_ROWS) -> list[tuple[int, int]]:
+    """(start, end) index ranges of at most `size` rows that never cross a UTC day,
+    so each range is one partition of positions_by_satellite_day."""
+    chunks, start = [], 0
+    for i in range(1, len(days) + 1):
+        if i == len(days) or days[i] != days[start] or i - start == size:
+            chunks.append((start, i))
+            start = i
+    return chunks
+
+
+def submit_positions(
+    writer: AsyncWriter, params: Sequence[tuple], chunks: Sequence[tuple[int, int]]
+) -> int:
+    """Queue minute rows (tuples in POSITION_COLUMNS order) as per-partition unlogged
+    batches. Returns the number of rows queued; the outcome is in writer.flush()."""
+    insert = prepared(writer.session, "insert_position")
+    queued = 0
+    for start, end in chunks:
+        if start >= end:
+            continue
+        batch = BatchStatement(batch_type=BatchType.UNLOGGED)
+        for p in params[start:end]:
+            batch.add(insert, p)
+        writer.submit(batch, end - start)
+        queued += end - start
+    return queued
+
+
 def insert_positions(session: Session, rows: Sequence[dict], concurrency: int = 64) -> int:
-    """Minute rows into positions_by_satellite_day (UC-17 step 5).
-    Retries are idempotent (same key, same values). Returns rows written."""
+    """Minute rows into positions_by_satellite_day (UC-17 step 5), batched per
+    partition. Retries are idempotent (same key, same values). Returns rows written."""
     params = [tuple(r[c] for c in POSITION_COLUMNS) for r in rows]
-    return len(params) - len(_write(session, "insert_position", params, concurrency))
+    order = sorted(range(len(params)), key=lambda i: (params[i][0], params[i][1]))
+    params = [params[i] for i in order]
+    # chunks must not mix satellites either
+    keys = [(p[0], p[1]) for p in params]
+    writer = AsyncWriter(session, window=concurrency)
+    submit_positions(writer, params, day_chunks(keys))
+    return writer.flush()["ok"]
+
+
+def last_position(session: Session, norad_id: int, day: date) -> dict | None:
+    """Newest stored minute of one (norad_id, day) partition, or None."""
+    return clean_row(session.execute(prepared(session, "last_position"), (norad_id, day)).one())
 
 
 def replace_passes(
@@ -406,7 +532,12 @@ def replace_passes(
             prepared(session, "passes"), (observer_id, day, window_start, window_end)
         ):
             key = (day, utc(r["rise_ts"]), r["norad_id"])
-            if r["norad_id"] in recomputed and key not in new_keys:
+            new = new_by_key.get(key)
+            if new is not None:
+                if (utc(r["culminate_ts"]) == new["culminate_ts"] and utc(r["set_ts"]) == new["set_ts"]
+                        and r["max_elev_deg"] == new["max_elev_deg"] and r["sat_name"] == new["sat_name"]):
+                    unchanged.add(key)
+            elif r["norad_id"] in recomputed:
                 stale.append((observer_id, day, r["rise_ts"], r["norad_id"]))
     params = [tuple(r[c] for c in PASS_COLUMNS) for r in rows]
     failed = _write(session, "insert_pass", params, concurrency)
