@@ -1,6 +1,6 @@
 # Space App
 
-Browse launches and satellites, explore catalog relationships and ask questions with citations. See the [implementation status](docs/status.md) for working features and gaps, and the [contributor guide](AGENTS.md) for requirements, use cases and database designs.
+Browse launches and satellites, explore catalog relationships and ask questions with citations. See the [implementation status](docs/status.md) for working features and gaps, and the [contributor guide](AGENTS.md) for requirements, use cases and database designs. For a step-by-step installation on Linux, including Ask, checks and troubleshooting, see the [setup guide](docs/setup-guide.md).
 
 ## Run locally
 
@@ -16,10 +16,12 @@ started, then starts the API and the scheduler. The seeder loads MongoDB, writes
 element sets to Cassandra and propagates every tracked satellite (minute positions for
 the last and next 24 hours, and the passes over the demo observer), syncs Dgraph and
 indexes the catalog text and fact sheets in ChromaDB. Propagation writes about
-2.7 million position rows for the default groups (one row per satellite and minute).
-The scheduler then
-refreshes the element sets and the next 24 hours every hour, so positions and passes
-stay current. The first run fetches data from the source APIs and
+2.7 million position rows for the default groups (one row per satellite and minute):
+orbits and passes are computed in `PROPAGATE_WORKERS` processes and the rows are sent
+to Cassandra as asynchronous per-partition batches. The scheduler waits an hour after
+the seed, then every hour refreshes the element sets and writes the missing minutes of
+the next 24 hours (the full 24 hours for satellites with a new element set), so
+positions and passes stay current. The first run fetches data from the source APIs and
 downloads the embedding model into the `hf_models` volume. Later runs can reuse the snapshots.
 Online seeding also saves the two historical ISRO OneWeb launches alongside
 the recent launch snapshots so an offline seed can reproduce the graph path.

@@ -50,6 +50,27 @@ class Settings:
     cassandra_write_concurrency: int = field(
         default_factory=lambda: int(os.environ.get("CASSANDRA_WRITE_CONCURRENCY", "64"))
     )
+    # Processes computing SGP4 positions and passes (1 = in the main process)
+    propagate_workers: int = field(
+        # an empty value (as Compose passes when unset) means the default
+        default_factory=lambda: int(
+            os.environ.get("PROPAGATE_WORKERS") or min(4, max(1, (os.cpu_count() or 2) - 1))
+        )
+    )
+    # Scheduler: wait before the first cycle (the seed has just propagated), and
+    # rebuild the Chroma fact sheets every N cycles (0 = never)
+    scheduler_interval_minutes: float = field(
+        default_factory=lambda: float(os.environ.get("SCHEDULER_INTERVAL_MINUTES", "60"))
+    )
+    scheduler_first_delay_minutes: float = field(
+        default_factory=lambda: float(
+            os.environ.get("SCHEDULER_FIRST_DELAY_MINUTES",
+                           os.environ.get("SCHEDULER_INTERVAL_MINUTES", "60"))
+        )
+    )
+    fact_sheets_every_cycles: int = field(
+        default_factory=lambda: int(os.environ.get("FACT_SHEETS_EVERY_CYCLES", "6"))
+    )
 
     # Propagation (UC-17) and passes (UC-24)
     track_hours_back: int = field(
