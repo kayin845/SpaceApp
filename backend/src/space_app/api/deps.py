@@ -1,4 +1,4 @@
-"""Shared dependencies: the database handles and the signed-in demo user."""
+"""Shared FastAPI dependencies."""
 
 from __future__ import annotations
 
@@ -17,8 +17,7 @@ from ..stores.mongo import get_db
 USER_COOKIE = "demo_user"
 log = logging.getLogger(__name__)
 
-# A failed Cassandra connection is retried after this many seconds, so pages do not
-# wait for the connect timeout on every request while Cassandra is down.
+# retry Cassandra after this many seconds instead of waiting on every request
 CASSANDRA_RETRY_SECONDS = 30
 CASSANDRA_CONNECT_TIMEOUT = 3.0
 _cassandra_lock = threading.Lock()
@@ -31,14 +30,13 @@ def _database() -> Database:
 
 
 def get_database() -> Database:
-    """A FastAPI dependency, so the handle can be swapped per app instance."""
     return _database()
 
 
 def current_user(
     request: Request, db: Database = Depends(get_database)
 ) -> dict | None:
-    """The demo user chosen from the sign-in menu, or None when anonymous."""
+    """The demo user picked in the sign-in menu, or None."""
     username = request.cookies.get(USER_COOKIE)
     if not username:
         return None
@@ -46,11 +44,7 @@ def current_user(
 
 
 def get_cassandra():
-    """The shared Cassandra session, or None when Cassandra is not reachable.
-
-    Pages and endpoints that need tracking data show their "not available" message
-    on None; the MongoDB catalog pages keep working.
-    """
+    """Shared Cassandra session, or None if it can't connect."""
     state = _cassandra_state
     if state["session"] is not None:
         return state["session"]
@@ -66,7 +60,7 @@ def get_cassandra():
                 Settings(), connect_timeout=CASSANDRA_CONNECT_TIMEOUT
             )
             state["failed_at"] = None
-        except Exception as exc:  # NoHostAvailable, missing keyspace before the seed
+        except Exception as exc:
             state["failed_at"] = time.monotonic()
             log.warning("Cassandra unavailable (%s: %s)", type(exc).__name__, str(exc)[:200])
             return None

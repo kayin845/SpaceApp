@@ -1,18 +1,6 @@
-"""Rebuilds the databases from the saved snapshots.
+"""Rebuild every store from the saved snapshots.
 
-CLI tool:
-
-    python -m space_app.workers.seed            # snapshots only
-    python -m space_app.workers.seed --online   # allow API calls
-    python -m space_app.workers.seed --drop     # reset MongoDB, Cassandra tables and Dgraph data
-
-Steps, in the order of the use case:
-  1. Check that every store is reachable.
-  2. Create the collections, indexes, keyspace and tables.
-  3. Run ingestion (MongoDB catalog, Cassandra element-set rows).
-  4. Propagation and pass computation            -- Cassandra (last and next 24 h)
-  5. Graph sync and ChromaDB collections         -- Dgraph/ChromaDB
-  6. Print a summary per store.
+    python -m space_app.workers.seed [--online] [--drop]
 """
 
 from __future__ import annotations
@@ -38,7 +26,6 @@ from ..workers import graph_sync
 from . import ingest, propagate
 
 log = logging.getLogger("seed")
-# MongoDB collections
 COLLECTIONS = (
     "launches",
     "rockets",
@@ -50,20 +37,18 @@ COLLECTIONS = (
     "observations",
 )
 
-# demo users
 DEMO_USERS = [
     {
         "_id": "user_ana",
         "username": "ana",
         "display_name": "Ana Rivera",
-        # partition key of Cassandra observations_by_observer_day; same text value there
         "observer_id": "observer_gdl",
         "settings": {
             "observer": {
                 "name": "Guadalajara, MX",
                 "location": {"type": "Point", "coordinates": [-103.3496, 20.6597]},
                 "altitude_m": 1566,
-                "timezone": "America/Mexico_City",  # pass times are shown in local time
+                "timezone": "America/Mexico_City",
             },
             "units": "metric",
         },
@@ -72,14 +57,13 @@ DEMO_USERS = [
         "_id": "user_ben",
         "username": "ben",
         "display_name": "Ben Osei",
-        # partition key of Cassandra observations_by_observer_day; same text value there
         "observer_id": "observer_gdl",
         "settings": {
             "observer": {
                 "name": "Guadalajara, MX",
                 "location": {"type": "Point", "coordinates": [-103.3496, 20.6597]},
                 "altitude_m": 1566,
-                "timezone": "America/Mexico_City",  # pass times are shown in local time
+                "timezone": "America/Mexico_City",
             },
             "units": "metric",
         },
@@ -88,14 +72,13 @@ DEMO_USERS = [
         "_id": "user_mei",
         "username": "mei",
         "display_name": "Mei Tanaka",
-        # partition key of Cassandra observations_by_observer_day; same text value there
         "observer_id": "observer_gdl",
         "settings": {
             "observer": {
                 "name": "Guadalajara, MX",
                 "location": {"type": "Point", "coordinates": [-103.3496, 20.6597]},
                 "altitude_m": 1566,
-                "timezone": "America/Mexico_City",  # pass times are shown in local time
+                "timezone": "America/Mexico_City",
             },
             "units": "metric",
         },
@@ -136,7 +119,7 @@ CHROMA_EXTRA_MISSING = 'skipped: install the chroma extra (pip install -e "./bac
 
 
 def chroma_reachable(settings: Settings, wait: float = CHROMA_WAIT_SECONDS) -> bool:
-    """Poll the Chroma heartbeat; the container answers a few seconds after it starts."""
+    """Wait for the Chroma heartbeat."""
     url = httpx.URL(
         scheme="http", host=settings.chroma_host, port=settings.chroma_port, path="/api/v2/heartbeat"
     )
@@ -154,8 +137,7 @@ def chroma_reachable(settings: Settings, wait: float = CHROMA_WAIT_SECONDS) -> b
 def sync_chroma(
     settings: Settings, mongo_db: Database, online: bool, cassandra_session=None
 ) -> dict | str:
-    """Step 5: index catalog descriptions and fact sheets in Chroma. The satellite
-    sheets include the Cassandra figures written in step 4 (UC-32)."""
+    """Index catalog descriptions and fact sheets in Chroma."""
     try:
         from ..stores import chroma
         from . import fact_sheets, index_sync
@@ -194,8 +176,8 @@ def run(
     offline: bool = True,
     drop: bool = False,
 ) -> dict:
-    """cassandra_session: without one (tests, partial runs) the Cassandra steps are skipped."""
-    # step 2 (Cassandra): keyspace and the three tables, before any truncate
+    """Without a Cassandra session the Cassandra steps are skipped."""
+    # Cassandra schema before any truncate
     tables = None
     if cassandra_session is not None:
         tables = cassandra.ensure_schema(cassandra_session, settings)
@@ -207,12 +189,10 @@ def run(
         if cassandra_session is not None:
             cassandra.truncate_all(cassandra_session)
 
-    # step 2
     created = create_collections(mongo_db)
     indexes = mongo.ensure_indexes(mongo_db)
     validators = mongo.ensure_validators(mongo_db)
 
-    # step 3
     summary = ingest.run(settings, mongo_db, offline=offline, session=cassandra_session)
     element_sets = summary.pop("element_sets", None)
     element_failures = summary.pop("element_sets_failed", 0)
@@ -220,15 +200,14 @@ def run(
     seed_constellation_operators(mongo_db)
     users = seed_users(mongo_db)
 
-    # step 4: positions for the last and next 24 hours and the passes over each
-    # observer; the users (observer_id + location) must exist first
+    # users must exist first, propagation reads their observers
     cassandra_summary: dict | str = "skipped: no Cassandra session"
     if cassandra_session is not None:
         prop = propagate.run(
             settings, mongo_db, cassandra_session,
             hours_back=settings.track_hours_back,
         )
-        # counts of what was written; COUNT(*) would be a full scan in Cassandra
+        # COUNT(*) would scan the whole table
         cassandra_summary = {
             "tables": tables,
             "element_sets": element_sets,
@@ -244,7 +223,6 @@ def run(
     dgraph.apply_schema(dgraph_client)
     graph_summary = graph_sync.run(mongo_db, dgraph_client)
 
-    # step 5 (ChromaDB part)
     chroma_summary = sync_chroma(settings, mongo_db, online=not offline,
                                  cassandra_session=cassandra_session)
 
@@ -286,7 +264,6 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     settings = Settings()
-    # step 1: stop and name the store that is not reachable
     try:
         mongo_db = mongo.get_db(settings)
     except PyMongoError as exc:
@@ -338,7 +315,6 @@ def main(argv: list[str] | None = None) -> int:
         log.error("Dgraph setup failed: %s", exc)
         return 1
     except SourceError as exc:
-        # a missing snapshot stops the run and names the file
         log.error("%s", exc)
         log.error(
             "run `python -m space_app.workers.ingest` once with network access first"
@@ -348,7 +324,6 @@ def main(argv: list[str] | None = None) -> int:
         dgraph_client.close()
         cassandra_session.cluster.shutdown()
 
-    # step 6
     print("\nSeed summary")
     for store, detail in summary.items():
         if isinstance(detail, dict):

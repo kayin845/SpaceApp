@@ -1,4 +1,4 @@
-"""CelesTrak: SATCAT records and GP orbital elements to  satellites documents."""
+"""CelesTrak SATCAT and GP data mapped to satellite documents."""
 
 from __future__ import annotations
 
@@ -32,14 +32,13 @@ CONSTELLATIONS = {
     "iridium-NEXT": "Iridium NEXT",
     "planet": "Planet",
 }
-# Only real constellations are mapped. Purpose groups such as "weather" keep
-# constellation = None and are told apart by `source_groups`.
+# only real constellations; groups like "weather" stay None
 
-# Earth gravitational parameter (km^3/s^2) and equatorial radius (km)
+# Earth GM (km^3/s^2) and equatorial radius (km)
 MU_EARTH = 398_600.4418
 R_EARTH = 6_378.137
 
-# "1998-067A" goes to "1998-067"
+# "1998-067A" -> "1998-067"
 _DESIGNATOR = re.compile(r"^\s*(\d{4}-\d{3})")
 
 
@@ -69,7 +68,6 @@ def fetch_gp(settings: Settings, group: str, offline: bool) -> list[dict]:
     )
 
 
-# ---------------------------------------------------------------- small helpers
 def _float(x: Any) -> float | None:
     try:
         return float(x)
@@ -77,7 +75,7 @@ def _float(x: Any) -> float | None:
         return None
 
 
-# This is completely neccessary!! I found a lot of weird bugs without this
+# This is completely necessary!! I found a lot of weird bugs without this
 def _date(s: str | None) -> datetime | None:
     if not s:
         return None
@@ -85,9 +83,7 @@ def _date(s: str | None) -> datetime | None:
 
 
 def parse_epoch(s: str | None) -> datetime | None:
-    """CelesTrak epochs carry microseconds; BSON dates and Cassandra timestamps both
-    keep milliseconds. Truncating here gives MongoDB and Cassandra the identical
-    value, so an epoch read from one store matches the other exactly."""
+    """Truncate to milliseconds so MongoDB and Cassandra store the same epoch."""
     if not s:
         return None
     dt = datetime.fromisoformat(s.replace("Z", ""))
@@ -114,7 +110,7 @@ def mean_altitude_km(mean_motion_rev_per_day: float | None) -> float | None:
 
 
 def orbit_class(apogee: float | None, perigee: float | None) -> str | None:
-    """Computed pattern: SATCAT's ORBIT_TYPE is not LEO/GEO, so derive it from altitudes."""
+    """SATCAT's ORBIT_TYPE isn't LEO/GEO, so derive the class from the altitudes."""
     if apogee is None or perigee is None:
         return None
     if apogee - perigee > 10_000:
@@ -129,7 +125,6 @@ def orbit_class(apogee: float | None, perigee: float | None) -> str | None:
     return "HEO"
 
 
-# ---------------------------------------------------------------- mapping
 def map_satcat(rec: dict, group: str) -> dict:
     norad = int(rec["NORAD_CAT_ID"])
     apogee, perigee = _float(rec.get("APOGEE")), _float(rec.get("PERIGEE"))
@@ -147,7 +142,6 @@ def map_satcat(rec: dict, group: str) -> dict:
         "launch_date": _date(rec.get("LAUNCH_DATE")),
         "decay_date": _date(rec.get("DECAY_DATE")),
         "orbit": {
-            # no orbit figures means no class
             "class": orbit_class(apogee, perigee),
             "inclination_deg": _float(rec.get("INCLINATION")),
             "period_min": _float(rec.get("PERIOD")),
@@ -161,8 +155,7 @@ def map_satcat(rec: dict, group: str) -> dict:
 
 
 def map_elements(rec: dict) -> dict:
-    """Summary of the latest element set (7.1.1). The full history lives in Cassandra
-    (orbital_elements_by_satellite_month, see element_row)."""
+    """Summary of the latest element set. The full history is in Cassandra."""
     mean_motion = _float(rec.get("MEAN_MOTION"))
     return {
         "epoch": parse_epoch(rec.get("EPOCH")),
@@ -173,7 +166,6 @@ def map_elements(rec: dict) -> dict:
         "ra_of_asc_node_deg": _float(rec.get("RA_OF_ASC_NODE")),
         "arg_of_pericenter_deg": _float(rec.get("ARG_OF_PERICENTER")),
         "rev_at_epoch": _float(rec.get("REV_AT_EPOCH")),
-        # the rest of what SGP4 needs; the full set also lives in Cassandra's omm column
         "mean_anomaly_deg": _float(rec.get("MEAN_ANOMALY")),
         "bstar": _float(rec.get("BSTAR")),
         "mean_motion_dot": _float(rec.get("MEAN_MOTION_DOT")),
@@ -188,18 +180,7 @@ def downloaded_at(snapshot: Path) -> datetime:
 
 
 def element_row(rec: dict, fetched_at: datetime) -> dict | None:
-    """One GP record -> one orbital_elements_by_satellite_month row (FR-04, UC-04).
-
-    Column names follow docs/cassandra.md; the values come from map_elements, the same
-    mapping that fills satellites.latest_elements in MongoDB, so both stores hold the
-    identical numbers (MongoDB names in brackets):
-        mean_motion (mean_motion_rev_per_day), inclination (inclination_deg),
-        raan (ra_of_asc_node_deg), arg_pericenter (arg_of_pericenter_deg),
-        mean_anomaly (mean_anomaly_deg); the rest share the name.
-    `month` is the first day of the epoch's UTC month. fetched_at is the download
-    time of the snapshot, so replaying a saved response rewrites the same row.
-    None when the record has no NORAD number or no epoch: neither key can be invented.
-    """
+    """One GP record -> one orbital_elements_by_satellite_month row, or None without a NORAD id or epoch."""
     e = map_elements(rec)
     if not rec.get("NORAD_CAT_ID") or e["epoch"] is None:
         return None
@@ -219,6 +200,5 @@ def element_row(rec: dict, fetched_at: datetime) -> dict | None:
         "mean_motion_dot": e["mean_motion_dot"],
         "mean_motion_ddot": e["mean_motion_ddot"],
         "mean_altitude_km": e["mean_altitude_km"],
-        # exactly as received, so the SGP4 input can always be rebuilt
         "omm": json.dumps(rec, separators=(",", ":"), sort_keys=True),
     }

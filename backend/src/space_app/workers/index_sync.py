@@ -111,7 +111,7 @@ def sync_documents(
         seen.add(chunk_id)
         previous = existing.get(chunk_id) or {}
         if previous != metadata:
-            # Chroma merges metadata on upsert. Nulls clear fields removed from MongoDB.
+            # Chroma merges metadata on upsert, so send None to clear a field
             removed_fields = dict.fromkeys(previous.keys() - metadata.keys())
             changed.append((chunk_id, text, {**removed_fields, **metadata}))
 

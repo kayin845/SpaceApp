@@ -1,5 +1,4 @@
-/* Tokens. Light is defined on :root; only these values are redefined for dark,
-   once for the OS setting and once for an explicit data-theme stamp. */
+/* Colour tokens: light on :root, overridden for dark mode. */
 :root {
   color-scheme: light;
   --plane:          #f9f9f7;
@@ -50,7 +49,7 @@ a { color: var(--series-1); text-decoration: none; }
 a:hover { text-decoration: underline; }
 .muted { color: var(--muted); }
 
-/* ---------------------------------------------------------------- chrome */
+/* chrome */
 .topbar {
   display: flex; align-items: center; gap: 24px;
   padding: 12px 20px;
@@ -71,7 +70,7 @@ h1 { font-size: 22px; margin: 0 0 4px; }
 h2 { font-size: 16px; margin: 28px 0 10px; }
 .sub { color: var(--ink-2); margin: 0 0 20px; }
 
-/* ---------------------------------------------------------------- cards */
+/* cards */
 .card {
   background: var(--surface);
   border: 1px solid var(--border);
@@ -86,7 +85,6 @@ h2 { font-size: 16px; margin: 28px 0 10px; }
   color: var(--muted);
 }
 
-/* Stat tiles: a handful of headline numbers is a KPI row, not a chart. */
 .tiles { display: flex; flex-wrap: wrap; gap: 12px; margin: 0 0 8px; }
 .tile {
   background: var(--surface);
@@ -98,7 +96,7 @@ h2 { font-size: 16px; margin: 28px 0 10px; }
 .tile .value { font-size: 26px; font-weight: 600; }
 .tile .label { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
 
-/* ---------------------------------------------------------------- tables */
+/* tables */
 .scroll { overflow-x: auto; }
 table { border-collapse: collapse; width: 100%; font-size: 13px; }
 th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--grid); }
@@ -107,7 +105,7 @@ tbody tr:hover { background: var(--plane); }
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .empty { color: var(--muted); padding: 16px 0; }
 
-/* ---------------------------------------------------------------- filters */
+/* filters */
 .filters {
   display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end;
   margin: 0 0 16px; padding: 14px 16px;
@@ -133,7 +131,7 @@ button.go {
 }
 .pager { display: flex; gap: 12px; align-items: center; margin-top: 14px; }
 
-/* ---------------------------------------------------------------- detail */
+/* detail */
 dl.kv { display: grid; grid-template-columns: 160px 1fr; gap: 6px 16px; margin: 0; }
 dl.kv dt { color: var(--muted); }
 dl.kv dd { margin: 0; }
@@ -143,12 +141,12 @@ dl.kv dd { margin: 0; }
   border: 1px solid var(--axis); font-size: 12px; color: var(--ink-2);
 }
 
-/* ---------------------------------------------------------------- map & chart */
+/* map and chart */
 #map { height: 420px; border-radius: 8px; border: 1px solid var(--border); }
 .chart-wrap { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 16px; }
 .chart-box { position: relative; height: 340px; }
 
-/* FR-30 graph diagram */
+/* graph diagram */
 .view-toggle { display: inline-flex; gap: 0; margin: 4px 0 12px; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
 .view-toggle button { background: var(--surface); color: var(--ink); border: 0; padding: 6px 14px; cursor: pointer; font: inherit; }
 .view-toggle button[aria-pressed="true"] { background: var(--series-1); color: #fff; }
@@ -156,7 +154,7 @@ dl.kv dd { margin: 0; }
 ul.followed { padding-left: 20px; }
 .graph-diagram--path { height: 240px; }
 
-/* ---------------------------------------------------------------- tracking (Cassandra) */
+/* tracking */
 .small { font-size: 12px; }
 .tile .unit { font-size: 14px; }
 #track-map { height: 420px; border-radius: 8px; border: 1px solid var(--border); background: var(--plane); }

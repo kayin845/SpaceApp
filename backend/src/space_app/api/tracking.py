@@ -1,17 +1,4 @@
-"""Tracking endpoints: positions, ground tracks, element history and passes (Cassandra).
-
-    GET /api/satellites/{id}/position             Q2  FR-18
-    GET /api/satellites/{id}/track                Q1  FR-19
-    GET /api/satellites/{id}/elements             Q3  FR-04
-    GET /api/satellites/{id}/elements/history     Q4  FR-20
-    GET /api/passes?observer_id=&day=             Q5  FR-24
-    GET /api/passes/upcoming?observer_id=&hours=      FR-24
-    GET /api/users/{username}/passes                  FR-25 (followed, from Dgraph)
-
-{id} is the MongoDB _id ("sat_25544") or the NORAD number. The satellite is resolved
-in MongoDB first, so an unknown id is a 404 and the element month comes from
-satellites.latest_elements_epoch.
-"""
+"""Tracking endpoints backed by Cassandra: positions, tracks, elements and passes."""
 
 from __future__ import annotations
 
@@ -37,7 +24,6 @@ TRACK_UNAVAILABLE = "Track not available"
 SINGLE_POINT_NOTE = "History builds up as data is collected"
 
 
-# ---------------------------------------------------------------- shared helpers
 def resolve_satellite(db: Database, satellite_id: str) -> dict:
     if satellite_id.isdigit():
         found = catalog.satellite_detail(db, norad_id=int(satellite_id))
@@ -55,8 +41,7 @@ def require_session(session):
 
 
 def observer_of(user: dict | None, settings: Settings | None = None) -> dict:
-    """The user's observer: users.observer_id plus users.settings.observer.
-    Falls back to the configured observer (.env) for anonymous requests."""
+    """The user's observer, or the .env one for anonymous requests."""
     settings = settings or Settings()
     obs = ((user or {}).get("settings") or {}).get("observer") or {}
     return {
@@ -67,7 +52,7 @@ def observer_of(user: dict | None, settings: Settings | None = None) -> dict:
 
 
 def local_zone(name: str | None):
-    """Observer time zone for display; UTC if the name is unknown to this system."""
+    """Observer time zone, or UTC if it's unknown."""
     try:
         return ZoneInfo(name) if name else timezone.utc
     except (ZoneInfoNotFoundError, ValueError):
@@ -75,7 +60,7 @@ def local_zone(name: str | None):
 
 
 def followed_norad_ids(user: dict) -> tuple[list[dict] | None, str | None]:
-    """(followed satellites, error message) from Dgraph, for UC-25 step 2."""
+    """(followed satellites, error message) from Dgraph."""
     try:
         with closing(dgraph.get_client(Settings())) as client:
             followed = graph.followed_satellites(client, user["_id"])
@@ -90,7 +75,7 @@ def followed_norad_ids(user: dict) -> tuple[list[dict] | None, str | None]:
 
 def followed_passes(session, user: dict, followed: list[dict], now: datetime | None = None,
                     hours: int = 24) -> dict:
-    """UC-25: the next passes of the followed satellites over the user's observer."""
+    """Next passes of the followed satellites over the user's observer."""
     observer = observer_of(user)
     result = {"observer": observer, "passes": [], "message": None}
     if not followed:
@@ -101,7 +86,7 @@ def followed_passes(session, user: dict, followed: list[dict], now: datetime | N
         return result
     ids = {n for n in (tracking.norad_from_xid(s["xid"]) for s in followed) if n is not None}
     zone = local_zone(observer["timezone"])
-    observer["timezone"] = getattr(zone, "key", None) or "UTC"  # the zone really used
+    observer["timezone"] = getattr(zone, "key", None) or "UTC"
     rows = tracking.upcoming_passes(session, observer["observer_id"], now, hours, ids)
     for p in rows:
         p["satellite_id"] = f"sat_{p['norad_id']}"
@@ -113,7 +98,6 @@ def followed_passes(session, user: dict, followed: list[dict], now: datetime | N
     return result
 
 
-# ---------------------------------------------------------------- satellite tracking
 @router.get("/satellites/{satellite_id}/position")
 def satellite_position(
     satellite_id: str, db: Database = Depends(get_database), session=Depends(get_cassandra)
@@ -173,7 +157,6 @@ def satellite_element_history(
     }
 
 
-# ---------------------------------------------------------------- passes
 @router.get("/passes")
 def passes(
     observer_id: str | None = None,
@@ -204,7 +187,7 @@ def user_passes(
     db: Database = Depends(get_database),
     session=Depends(get_cassandra),
 ) -> dict:
-    """FR-25: next passes of the satellites this demo user follows."""
+    """Next passes of the satellites this user follows."""
     user = catalog.get_user(db, username)
     if user is None:
         raise HTTPException(status_code=404, detail="user not found")

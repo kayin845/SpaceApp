@@ -1,9 +1,4 @@
-// FR-20 altitude history: mean altitude (km) against element-set epoch, one point
-// per epoch, oldest first. A single series, so one hue and no legend; the table
-// under the chart is the text view. Colours come from the CSS tokens.
-//
-// The x axis is linear in milliseconds with formatted ticks, so no Chart.js date
-// adapter is needed.
+// Altitude history chart, one point per element set.
 (function () {
   const rows = JSON.parse(document.getElementById("history-data").textContent);
   if (!rows.length) return;

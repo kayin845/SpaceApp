@@ -26,14 +26,12 @@ def get_db(settings: Settings) -> Database:
     client = MongoClient(
         settings.mongo_uri, serverSelectionTimeoutMS=5000, tz_aware=True
     )
-    client.admin.command("ping")  # fail fast if MongoDB is not running
+    client.admin.command("ping")
     return client[settings.mongo_db]
 
 
-# ---------------------------------------------------------------- indexes
-# Section 7.1.3. Each entry is (collection, keys, options).
 INDEXES: list[tuple[str, list[tuple[str, int]], dict]] = [
-    # the partial filter keeps nameless records from colliding
+    # partial filter so records without a name don't collide
     (
         "agencies",
         [("name", ASCENDING)],
@@ -46,12 +44,10 @@ INDEXES: list[tuple[str, list[tuple[str, int]], dict]] = [
     ("agencies", [("roles", ASCENDING)], {"name": "roles"}),
     ("rockets", [("family", ASCENDING)], {"name": "family"}),
     ("rockets", [("manufacturer._id", ASCENDING)], {"name": "manufacturer"}),
-    # 2dsphere: distances on the globe, not on a flat map
     ("pads", [("location", GEOSPHERE)], {"name": "location_2dsphere"}),
     ("launches", [("net", ASCENDING)], {"name": "net"}),
     ("launches", [("status", ASCENDING), ("net", ASCENDING)], {"name": "status_net"}),
-    # equality-sort-range: filter by provider/orbit, then sort or range on net.
-    # The equality prefix still serves the plain provider and orbit lookups.
+    # equality first, then sort on net
     (
         "launches",
         [("provider._id", ASCENDING), ("net", ASCENDING)],
@@ -65,7 +61,6 @@ INDEXES: list[tuple[str, list[tuple[str, int]], dict]] = [
     ),
     ("launches", [("pad._id", ASCENDING)], {"name": "pad"}),
     ("launches", [("launch_designator", ASCENDING)], {"name": "launch_designator"}),
-    # norad_id is the key shared with Cassandra and Dgraph
     ("satellites", [("norad_id", ASCENDING)], {"name": "norad_unique", "unique": True}),
     ("satellites", [("constellation", ASCENDING)], {"name": "constellation"}),
     ("satellites", [("tracked", ASCENDING)], {"name": "tracked"}),
@@ -76,14 +71,12 @@ INDEXES: list[tuple[str, list[tuple[str, int]], dict]] = [
         [("name", ASCENDING)],
         {"name": "name_ci", "collation": CI_COLLATION},
     ),
-    # FR-13: constellation equality + case-insensitive name sort in one index
     (
         "satellites",
         [("constellation", ASCENDING), ("name", ASCENDING)],
         {"name": "constellation_name", "collation": CI_COLLATION},
     ),
     ("users", [("username", ASCENDING)], {"name": "username_unique", "unique": True}),
-    # observations: stretch goal, indexes ready
     (
         "observations",
         [("norad_id", ASCENDING), ("ts", DESCENDING)],
@@ -93,12 +86,12 @@ INDEXES: list[tuple[str, list[tuple[str, int]], dict]] = [
 ]
 
 
-# Replaced by the compound provider_net and orbit_net indexes above.
+# replaced by provider_net and orbit_net
 OBSOLETE_INDEXES = (("launches", "provider"), ("launches", "mission_orbit"))
 
 
 def ensure_indexes(db: Database) -> int:
-    """Create every index from section 7.1.3 and drop replaced ones. Idempotent."""
+    """Create the indexes and drop the replaced ones. Idempotent."""
     for coll, name in OBSOLETE_INDEXES:
         if name in db[coll].index_information():
             db[coll].drop_index(name)
@@ -109,9 +102,7 @@ def ensure_indexes(db: Database) -> int:
     return len(INDEXES)
 
 
-# ---------------------------------------------------------------- validators
-# $jsonSchema rules for the catalog. validationLevel "moderate" checks inserts and
-# updates of valid documents, so an older document is fixed by its next upsert.
+# moderate: old documents get checked on their next update
 _NUMBER = ["double", "int", "long", "decimal"]
 _GEO_POINT = {
     "bsonType": "object",
@@ -136,7 +127,7 @@ VALIDATORS: dict[str, dict] = {
         "required": ["_id", "norad_id", "name", "tracked"],
         "properties": {
             "_id": {"bsonType": "string", "pattern": "^sat_[0-9]+$"},
-            "norad_id": {"bsonType": ["int", "long"], "minimum": 1},  # key shared with Cassandra and Dgraph
+            "norad_id": {"bsonType": ["int", "long"], "minimum": 1},
             "name": {"bsonType": "string", "minLength": 1},
             "status": {"enum": [
                 "operational", "nonoperational", "partially operational", "backup",
@@ -187,7 +178,7 @@ VALIDATORS: dict[str, dict] = {
         "properties": {
             "_id": {"bsonType": "string", "pattern": "^pad_"},
             "name": {"bsonType": "string", "minLength": 1},
-            "location": _GEO_POINT,  # what the 2dsphere index needs
+            "location": _GEO_POINT,
         },
     },
     "constellations": {
@@ -205,7 +196,6 @@ VALIDATORS: dict[str, dict] = {
             "_id": {"bsonType": "string", "pattern": "^user_"},
             "username": {"bsonType": "string", "pattern": "^[a-z0-9_]{3,20}$"},
             "display_name": {"bsonType": "string", "minLength": 1},
-            # shared with Cassandra observations_by_observer_day.observer_id (text)
             "observer_id": {"bsonType": "string", "pattern": "^observer_[a-z0-9_]+$"},
             "settings": {
                 "bsonType": "object",
@@ -231,7 +221,7 @@ def check_validators(db: Database) -> dict[str, int]:
 
 
 def ensure_validators(db: Database) -> int:
-    """Attach every $jsonSchema validator, creating the collection if needed. Idempotent."""
+    """Attach the $jsonSchema validators. Idempotent."""
     existing = set(db.list_collection_names())
     for coll, schema in VALIDATORS.items():
         options = {
@@ -247,7 +237,6 @@ def ensure_validators(db: Database) -> int:
     return len(VALIDATORS)
 
 
-# ---------------------------------------------------------------- writes
 def clean(doc: dict) -> dict:
     """Drop None so a partial source never overwrites stored data."""
     return {k: v for k, v in doc.items() if v is not None}
@@ -260,11 +249,7 @@ def upsert_many(
     add_to_set: dict[str, list] | None = None,
     unset_none: Iterable[str] | None = None,
 ) -> int:
-    """Upsert documents by _id.
-
-    add_to_set maps _id -> values to $addToSet into `roles`.
-    unset_none names fields derived fresh each run, where empty must clear the stored value.
-    """
+    """Upsert documents by _id."""
     unset_fields = tuple(unset_none or ())
     ops = []
     for doc in docs:
@@ -273,7 +258,6 @@ def upsert_many(
         update = {"$set": body}
         if add_to_set and add_to_set.get(_id):
             update["$addToSet"] = {"roles": {"$each": sorted(add_to_set[_id])}}
-        # clean() already dropped these if None, so $unset is safe
         stale = {f: "" for f in unset_fields if f not in body}
         if stale:
             update["$unset"] = stale
@@ -285,7 +269,7 @@ def upsert_many(
         upserted, modified = result.upserted_count, result.modified_count
         rejected = 0
     except BulkWriteError as exc:
-        # one bad record must not lose the run; the rest of the unordered bulk already applied
+        # unordered bulk, so one bad record doesn't stop the rest
         details = exc.details or {}
         rejected = len(details.get("writeErrors", []))
         upserted = details.get("nUpserted", 0)

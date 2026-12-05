@@ -1,22 +1,7 @@
-"""Cassandra: session, keyspace, the three query tables of docs/cassandra.md, bulk writes.
+"""Cassandra session, schema and bulk writes.
 
-    positions_by_satellite_day           ((norad_id, day), ts ASC)          FR-17, FR-18, FR-19
-    orbital_elements_by_satellite_month  ((norad_id, month), epoch DESC,    FR-04, FR-20
-                                                             fetched_at DESC)
-    observations_by_observer_day         ((observer_id, day), rise_ts ASC,  FR-24, FR-25
-                                                              norad_id ASC)
-
-Links to MongoDB (kept by the workers and the gateway, not by constraints):
-    norad_id     int    satellites.norad_id
-    observer_id  text   users.observer_id ("observer_<place>")
-    sat_name     text   copy of satellites.name, so the pass list needs no lookup
-observations_by_observer_day holds *predicted passes*; MongoDB's `observations`
-collection is the unrelated community sightings.
-
-All dates and timestamps are UTC with millisecond precision, the same as BSON dates.
-`day` is the UTC date of the event and `month` the first day of the epoch's month.
-The driver returns naive datetimes; `utc()` makes them timezone-aware so they compare
-with MongoDB's (tz-aware) values.
+Tables: positions_by_satellite_day, orbital_elements_by_satellite_month and
+observations_by_observer_day. Timestamps are UTC with millisecond precision.
 """
 
 from __future__ import annotations
@@ -28,17 +13,15 @@ from typing import Iterable, Sequence
 
 from cassandra.cluster import Cluster, Session
 from cassandra.concurrent import execute_concurrent_with_args
-from cassandra.query import dict_factory
+from cassandra.query import BatchStatement, BatchType, dict_factory
 
 from ..config import Settings
 
 log = logging.getLogger(__name__)
 
-TTL_14_DAYS = 14 * 24 * 3600  # positions and passes expire 14 days after each write
+TTL_14_DAYS = 14 * 24 * 3600
 
-# Rows per unlogged batch. Every batch holds rows of one (norad_id, day) partition,
-# which Cassandra applies as a single mutation. 40 minute rows are about 4 KB, under
-# the default batch_size_warn_threshold (5 KB) and far under the 50 KB failure limit.
+# rows per unlogged batch (one partition each), stays under the 5 KB batch warning
 POSITION_BATCH_ROWS = 40
 
 POSITIONS = "positions_by_satellite_day"
@@ -95,7 +78,6 @@ CREATE TABLE IF NOT EXISTS {PASSES} (
   AND default_time_to_live = {TTL_14_DAYS}""",
 }
 
-# Expected key layout, used to detect a table left over with an older shape.
 SHAPES = {
     POSITIONS: (("norad_id", "day"), ("ts asc",)),
     ELEMENTS: (("norad_id", "month"), ("epoch desc", "fetched_at desc")),
@@ -134,40 +116,31 @@ def _insert(table: str, columns: Sequence[str]) -> str:
 
 
 STATEMENTS = {
-    # writes
     "insert_element": _insert(ELEMENTS, ELEMENT_COLUMNS),
     "insert_position": _insert(POSITIONS, POSITION_COLUMNS),
     "insert_pass": _insert(PASSES, PASS_COLUMNS),
     "delete_pass": (
         f"DELETE FROM {PASSES} WHERE observer_id = ? AND day = ? AND rise_ts = ? AND norad_id = ?"
     ),
-    # Q1 ground track: one (norad_id, day) partition, a ts range
     "track": (
         f"SELECT ts, lat_deg, lon_deg, alt_km, speed_kms FROM {POSITIONS} "
         "WHERE norad_id = ? AND day = ? AND ts >= ? AND ts < ?"
     ),
-    # last stored minute of a partition and the element set it came from (the
-    # scheduler writes only what is missing after it)
     "last_position": (
         f"SELECT ts, elements_epoch FROM {POSITIONS} "
         "WHERE norad_id = ? AND day = ? ORDER BY ts DESC LIMIT 1"
     ),
-    # Q2 current position: same partition, read backwards from the current minute.
-    # The table clusters ts ASC, so without ORDER BY ts DESC, LIMIT 1 would return the
-    # day's first minute; ts <= now keeps the future predictions out.
+    # the table is ts ASC, so read backwards from now to get the current minute
     "current_pos": (
         f"SELECT ts, lat_deg, lon_deg, alt_km, speed_kms, elements_epoch, generated_at "
         f"FROM {POSITIONS} WHERE norad_id = ? AND day = ? AND ts <= ? "
         "ORDER BY ts DESC LIMIT 1"
     ),
-    # Q3 latest element set: first row of the epoch-month partition
     "latest_element": f"SELECT * FROM {ELEMENTS} WHERE norad_id = ? AND month = ? LIMIT 1",
-    # Q4 element history: one epoch-month partition
     "element_history": (
         f"SELECT epoch, fetched_at, mean_altitude_km, inclination FROM {ELEMENTS} "
         "WHERE norad_id = ? AND month = ?"
     ),
-    # Q5 passes: one observer-day partition, a rise_ts range
     "passes": (
         f"SELECT rise_ts, norad_id, sat_name, culminate_ts, set_ts, max_elev_deg, generated_at "
         f"FROM {PASSES} WHERE observer_id = ? AND day = ? AND rise_ts >= ? AND rise_ts < ?"
@@ -175,7 +148,6 @@ STATEMENTS = {
 }
 
 
-# ---------------------------------------------------------------- small helpers
 def utc(value: datetime | None) -> datetime | None:
     """Driver timestamps are naive UTC; make them aware."""
     if value is None:
@@ -211,21 +183,20 @@ def days_between(start: datetime, end: datetime) -> list[date]:
 
 
 def clean_row(row: dict | None) -> dict | None:
-    """Timestamps aware, dates as datetime.date: values ready for templates and JSON."""
+    """Aware timestamps and plain dates, ready for templates and JSON."""
     if row is None:
         return None
     out = {}
     for k, v in row.items():
         if isinstance(v, datetime):
             out[k] = utc(v)
-        elif v is not None and type(v).__name__ == "Date":  # cassandra.util.Date
+        elif v is not None and type(v).__name__ == "Date":
             out[k] = as_date(v)
         else:
             out[k] = v
     return out
 
 
-# ---------------------------------------------------------------- session and schema
 def get_cluster(settings: Settings, connect_timeout: float | None = None) -> Cluster:
     return Cluster(
         [settings.cassandra_host],
@@ -238,11 +209,7 @@ def get_cluster(settings: Settings, connect_timeout: float | None = None) -> Clu
 def get_session(
     settings: Settings, keyspace: bool = True, connect_timeout: float | None = None
 ) -> Session:
-    """Connect and fail fast, like stores.mongo.get_db.
-
-    With keyspace=True the session uses the app keyspace, which must exist
-    (call ensure_schema first on a fresh node).
-    """
+    """Connect and fail fast."""
     cluster = get_cluster(settings, connect_timeout)
     try:
         session = cluster.connect()
@@ -257,7 +224,6 @@ def get_session(
 
 
 def _table_layout(session: Session, ks: str) -> dict[str, dict]:
-    """{table: {"partition": (...), "clustering": (...), "columns": {name: type}}}."""
     layout: dict[str, dict] = {}
     rows = session.execute(
         "SELECT table_name, column_name, kind, position, clustering_order, type "
@@ -284,13 +250,9 @@ def _table_layout(session: Session, ks: str) -> dict[str, dict]:
 
 
 def ensure_schema(session: Session, settings: Settings) -> int:
-    """Keyspace plus the three tables. Idempotent; returns the number of tables.
-
-    Earlier development tables with different names are left in place. The seed
-    loads the current tables from source snapshots.
-    """
+    """Create the keyspace and the three tables. Idempotent."""
     ks = settings.cassandra_keyspace
-    # single-node classroom setting; a multi-node cluster needs NetworkTopologyStrategy
+    # single node, so SimpleStrategy is enough
     session.execute(
         f"CREATE KEYSPACE IF NOT EXISTS {ks} WITH replication = "
         "{'class': 'SimpleStrategy', 'replication_factor': 1}"
@@ -317,7 +279,7 @@ def ensure_schema(session: Session, settings: Settings) -> int:
     for cql in SCHEMA.values():
         session.execute(cql)
 
-    _PREPARED.pop(id(session), None)  # tables may have changed under old statements
+    _PREPARED.pop(id(session), None)
 
     log.info("cassandra schema ensured: keyspace %s, %d tables", ks, len(SCHEMA))
     return len(SCHEMA)
@@ -340,14 +302,10 @@ def prepared(session: Session, name: str):
     return cache[name]
 
 
-# ---------------------------------------------------------------- writes
 def _write(
     session: Session, statement: str, params: list[tuple], concurrency: int
 ) -> list[int]:
-    """Run one prepared statement for many parameter tuples; log failures, keep going.
-
-    Returns the indexes of the parameter tuples that failed (empty when all succeeded).
-    """
+    """Run one prepared statement for many rows. Returns the indexes that failed."""
     if not params:
         return []
     results = execute_concurrent_with_args(
@@ -370,27 +328,14 @@ def _write(
 def insert_element_sets(
     session: Session, rows: Sequence[dict], concurrency: int = 64
 ) -> set[int]:
-    """One row per downloaded element set (FR-04, UC-04).
-
-    A new download of a known epoch carries a new fetched_at and adds a row; replaying
-    the same saved response reuses fetched_at and overwrites the identical row.
-    Returns the NORAD numbers whose row was NOT written, so the caller does not point
-    MongoDB's latest_elements_epoch at an element set Cassandra lacks.
-    """
+    """One row per downloaded element set. Returns the NORAD ids that failed."""
     params = [tuple(r[c] for c in ELEMENT_COLUMNS) for r in rows]
     failed = _write(session, "insert_element", params, concurrency)
     return {rows[i]["norad_id"] for i in failed}
 
 
 class AsyncWriter:
-    """Sends statements with execute_async, at most `window` in flight at once.
-
-    submit() returns at once unless the window is full, so the caller computes the
-    next satellite while earlier batches are being written. A write that times out
-    is retried once (every write here is idempotent: same key, same values); other
-    failures are counted and the run continues. flush() waits for everything sent.
-    Callbacks run on the driver's I/O thread, so they only update counters.
-    """
+    """execute_async with at most `window` statements in flight. Timeouts are retried once."""
 
     RETRYABLE = ("WriteTimeout", "OperationTimedOut", "Unavailable", "OverloadedErrorMessage")
 
@@ -407,7 +352,7 @@ class AsyncWriter:
         self.first_error: Exception | None = None
 
     def submit(self, statement, n_rows: int) -> None:
-        self._slots.acquire()  # blocks only while `window` statements are in flight
+        self._slots.acquire()
         with self._idle:
             self._pending += 1
         self.statements += 1
@@ -416,7 +361,7 @@ class AsyncWriter:
     def _send(self, statement, n_rows: int, retries_left: int) -> None:
         try:
             future = self.session.execute_async(statement)
-        except Exception as exc:  # e.g. no host available
+        except Exception as exc:
             self._finish(failed=n_rows, error=exc)
             return
         future.add_callbacks(
@@ -429,7 +374,7 @@ class AsyncWriter:
 
     def _failed(self, exc, statement, n_rows: int, retries_left: int) -> None:
         if retries_left and type(exc).__name__ in self.RETRYABLE:
-            self._send(statement, n_rows, retries_left - 1)  # non-blocking, safe here
+            self._send(statement, n_rows, retries_left - 1)
             return
         self._finish(failed=n_rows, error=exc)
 
@@ -457,8 +402,7 @@ class AsyncWriter:
 
 
 def day_chunks(days: Sequence[date], size: int = POSITION_BATCH_ROWS) -> list[tuple[int, int]]:
-    """(start, end) index ranges of at most `size` rows that never cross a UTC day,
-    so each range is one partition of positions_by_satellite_day."""
+    """Index ranges of at most `size` rows that stay inside one UTC day."""
     chunks, start = [], 0
     for i in range(1, len(days) + 1):
         if i == len(days) or days[i] != days[start] or i - start == size:
@@ -470,8 +414,7 @@ def day_chunks(days: Sequence[date], size: int = POSITION_BATCH_ROWS) -> list[tu
 def submit_positions(
     writer: AsyncWriter, params: Sequence[tuple], chunks: Sequence[tuple[int, int]]
 ) -> int:
-    """Queue minute rows (tuples in POSITION_COLUMNS order) as per-partition unlogged
-    batches. Returns the number of rows queued; the outcome is in writer.flush()."""
+    """Queue minute rows as one unlogged batch per partition."""
     insert = prepared(writer.session, "insert_position")
     queued = 0
     for start, end in chunks:
@@ -486,12 +429,10 @@ def submit_positions(
 
 
 def insert_positions(session: Session, rows: Sequence[dict], concurrency: int = 64) -> int:
-    """Minute rows into positions_by_satellite_day (UC-17 step 5), batched per
-    partition. Retries are idempotent (same key, same values). Returns rows written."""
+    """Write minute rows batched per partition. Returns rows written."""
     params = [tuple(r[c] for c in POSITION_COLUMNS) for r in rows]
     order = sorted(range(len(params)), key=lambda i: (params[i][0], params[i][1]))
     params = [params[i] for i in order]
-    # chunks must not mix satellites either
     keys = [(p[0], p[1]) for p in params]
     writer = AsyncWriter(session, window=concurrency)
     submit_positions(writer, params, day_chunks(keys))
@@ -512,21 +453,16 @@ def replace_passes(
     rows: Iterable[dict],
     concurrency: int = 64,
 ) -> dict:
-    """Write passes and delete the superseded predictions of the same satellites.
+    """Write new passes and delete the ones they replace. A satellite keeps its old passes if its writes fail."""
 
-    A new orbit can move a rise time, which changes the primary key; TTL alone would
-    leave the old prediction visible beside the new one (docs/cassandra.md, table 3).
-    Keep the previous predictions for a satellite if any of its replacement
-    writes fail. The next run can retry the replacements and remove stale keys.
-    """
+    def ms(t: datetime) -> datetime:  # Cassandra keeps milliseconds only
+        t = utc(t)
+        return t.replace(microsecond=t.microsecond // 1000 * 1000)
+
     rows = list(rows)
     recomputed = set(norad_ids)
-    new_keys = set()
-    for row in rows:
-        rise = utc(row["rise_ts"])
-        rise = rise.replace(microsecond=rise.microsecond // 1000 * 1000)
-        new_keys.add((row["day"], rise, row["norad_id"]))
-    stale = []
+    new_by_key = {(r["day"], ms(r["rise_ts"]), r["norad_id"]): r for r in rows}
+    stale, unchanged = [], set()
     for day in days_between(window_start, window_end):
         for r in session.execute(
             prepared(session, "passes"), (observer_id, day, window_start, window_end)
@@ -534,32 +470,27 @@ def replace_passes(
             key = (day, utc(r["rise_ts"]), r["norad_id"])
             new = new_by_key.get(key)
             if new is not None:
-                if (utc(r["culminate_ts"]) == new["culminate_ts"] and utc(r["set_ts"]) == new["set_ts"]
+                if (utc(r["culminate_ts"]) == ms(new["culminate_ts"]) and utc(r["set_ts"]) == ms(new["set_ts"])
                         and r["max_elev_deg"] == new["max_elev_deg"] and r["sat_name"] == new["sat_name"]):
                     unchanged.add(key)
             elif r["norad_id"] in recomputed:
                 stale.append((observer_id, day, r["rise_ts"], r["norad_id"]))
-    params = [tuple(r[c] for c in PASS_COLUMNS) for r in rows]
+    to_write = [r for k, r in new_by_key.items() if k not in unchanged]
+    params = [tuple(r[c] for c in PASS_COLUMNS) for r in to_write]
     failed = _write(session, "insert_pass", params, concurrency)
-    failed_satellites = {rows[i]["norad_id"] for i in failed}
+    failed_satellites = {to_write[i]["norad_id"] for i in failed}
     superseded = [key for key in stale if key[3] not in failed_satellites]
     deleted = len(superseded) - len(_write(session, "delete_pass", superseded, concurrency))
-    return {"deleted": deleted, "written": len(params) - len(failed)}
+    return {"deleted": deleted, "written": len(params) - len(failed), "unchanged": len(unchanged)}
 
 
-# ---------------------------------------------------------------- reads used by the workers
 def latest_element_set(
     session: Session,
     norad_id: int,
     epoch_hint: datetime | None = None,
     search_months: int = 12,
 ) -> dict | None:
-    """The newest element set of a satellite.
-
-    The month partition comes from MongoDB's latest_elements_epoch (epoch_hint), as
-    docs/cassandra.md describes. Without a hint, or if that partition is empty, the
-    months back from the current one are tried, newest first.
-    """
+    """Newest element set. Tries the hinted month first, then earlier months."""
     months = []
     if epoch_hint is not None:
         months.append(month_of(utc(epoch_hint)))

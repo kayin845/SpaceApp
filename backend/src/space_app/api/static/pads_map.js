@@ -1,5 +1,4 @@
-// Draws the search centre, its radius and every pad returned, then fits the view
-// to all of them. Reads the colours from the CSS tokens so dark mode matches.
+// Pads map: search centre, radius and the pads found.
 (function () {
   const payload = JSON.parse(document.getElementById("pad-data").textContent);
   const css = getComputedStyle(document.documentElement);
@@ -7,7 +6,7 @@
   const muted = css.getPropertyValue("--muted").trim() || "#898781";
 
   const centre = [payload.centre.lat, payload.centre.lon];
-  // the view must exist before any layer is added, or Leaflet refuses the layer
+  // Leaflet needs the view set before adding layers
   const map = L.map("map").setView(centre, 8);
   L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
     maxZoom: 18,
@@ -35,7 +34,6 @@
     if (!pad.location) return;
     const [lon, lat] = pad.location.coordinates;
     bounds.push([lat, lon]);
-    // 8px marker with a 2px surface ring, so overlapping pads stay readable
     L.circleMarker([lat, lon], {
       radius: 8, color: "#fff", weight: 2, fillColor: series, fillOpacity: 1,
     })

@@ -70,7 +70,7 @@ def _load_embedding_model():
 
 
 def _embedding_model():
-    # lru_cache alone lets two concurrent first requests each load the model.
+    # lru_cache alone would let two first requests both load the model
     with _model_lock:
         return _load_embedding_model()
 

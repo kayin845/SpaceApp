@@ -1,4 +1,4 @@
-"""Settings"""
+"""Settings read from the environment."""
 
 from __future__ import annotations
 
@@ -37,7 +37,7 @@ class Settings:
         default_factory=lambda: os.environ.get("MONGO_DB", "space_app")
     )
 
-    # Cassandra (docs/cassandra.md)
+    # Cassandra
     cassandra_host: str = field(default_factory=lambda: os.environ.get("CASSANDRA_HOST", "localhost"))
     cassandra_port: int = field(default_factory=lambda: int(os.environ.get("CASSANDRA_PORT", "9042")))
     cassandra_keyspace: str = field(
@@ -46,19 +46,17 @@ class Settings:
     cassandra_connect_timeout: float = field(
         default_factory=lambda: float(os.environ.get("CASSANDRA_CONNECT_TIMEOUT", "10"))
     )
-    # rows written per round trip; lower it if a 1 GB-heap node starts timing out
+    # lower this if Cassandra starts timing out
     cassandra_write_concurrency: int = field(
         default_factory=lambda: int(os.environ.get("CASSANDRA_WRITE_CONCURRENCY", "64"))
     )
-    # Processes computing SGP4 positions and passes (1 = in the main process)
     propagate_workers: int = field(
-        # an empty value (as Compose passes when unset) means the default
+        # compose passes an empty string when the variable is unset
         default_factory=lambda: int(
             os.environ.get("PROPAGATE_WORKERS") or min(4, max(1, (os.cpu_count() or 2) - 1))
         )
     )
-    # Scheduler: wait before the first cycle (the seed has just propagated), and
-    # rebuild the Chroma fact sheets every N cycles (0 = never)
+    # scheduler
     scheduler_interval_minutes: float = field(
         default_factory=lambda: float(os.environ.get("SCHEDULER_INTERVAL_MINUTES", "60"))
     )
@@ -72,7 +70,6 @@ class Settings:
         default_factory=lambda: int(os.environ.get("FACT_SHEETS_EVERY_CYCLES", "6"))
     )
 
-    # Propagation (UC-17) and passes (UC-24)
     track_hours_back: int = field(
         default_factory=lambda: int(os.environ.get("TRACK_HOURS_BACK", "24"))
     )
@@ -82,8 +79,7 @@ class Settings:
     min_elevation_deg: float = field(
         default_factory=lambda: float(os.environ.get("MIN_ELEVATION_DEG", "10"))
     )
-    # Fallback observer, used only when no MongoDB user has an observer_id.
-    # Normally propagation reads users.observer_id + users.settings.observer.
+    # fallback observer when no user has one
     observer_id: str = field(
         default_factory=lambda: os.environ.get("OBSERVER_ID", "observer_gdl")
     )
@@ -99,11 +95,9 @@ class Settings:
     observer_alt_m: float = field(
         default_factory=lambda: float(os.environ.get("OBSERVER_ALT_M", "1566"))
     )
-    # Pass times are shown in the observer's local time (users.settings.observer.timezone)
     observer_tz: str = field(
         default_factory=lambda: os.environ.get("OBSERVER_TZ", "America/Mexico_City")
     )
-    # Months of element-set history read for the altitude chart (FR-20)
     elements_history_months: int = field(
         default_factory=lambda: int(os.environ.get("ELEMENTS_HISTORY_MONTHS", "24"))
     )

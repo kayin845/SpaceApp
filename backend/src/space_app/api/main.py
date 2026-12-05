@@ -1,8 +1,6 @@
-"""The API gateway: the only component that reads the databases.
+"""FastAPI app: pages under / and JSON under /api.
 
-    uvicorn space_app.api.main:app --reload
-
-Serves server-rendered pages under / and the same data as JSON under /api.
+Run with: uvicorn space_app.api.main:app --reload
 """
 
 from __future__ import annotations
@@ -32,13 +30,13 @@ def _warm_up_ask() -> None:
 
     try:
         ask.warm_up(Settings())
-    except Exception as exc:  # Ask still works later; it is only slower on first use
+    except Exception as exc:
         log.warning("Ask warm-up skipped (%s: %s)", type(exc).__name__, exc)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Load the models in the background so the first question meets the 10 s deadline.
+    # load the models in the background so the first question is fast
     if os.environ.get("ASK_WARM_UP", "1") != "0":
         threading.Thread(target=_warm_up_ask, name="ask-warm-up", daemon=True).start()
     yield

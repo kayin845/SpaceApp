@@ -1,16 +1,5 @@
-"""Cassandra lines for the satellite fact sheets (UC-32 step 2, SCRUM-43).
-
-For each tracked satellite the fact-sheet worker asks for three figures:
-
-  * current altitude     positions_by_satellite_day, the current UTC minute (Q2)
-  * two-week trend       orbital_elements_by_satellite_month, mean altitude of the
-                         element sets in the 14 days up to the newest epoch (Q4)
-  * next pass            observations_by_observer_day, the first pass in the next
-                         24 hours over each demo observer (Q5)
-
-Each figure that Cassandra cannot supply is simply left out (UC-32 2a), and when
-Cassandra is unreachable the sheets keep their MongoDB lines only. Kept free of the
-Chroma imports so it can be used and tested without the `chroma` extra.
+"""Cassandra figures for the fact sheets: current altitude, two-week trend and next pass.
+Figures Cassandra can't supply are left out.
 """
 
 from __future__ import annotations
@@ -38,12 +27,11 @@ class Observer:
 
 @dataclass
 class TrackingContext:
-    """What one fact-sheet run reads from Cassandra once, before the per-satellite reads."""
+    """What a fact-sheet run reads from Cassandra up front."""
 
     session: object
     now: datetime
     observers: list[Observer] = field(default_factory=list)
-    # observer_id -> norad_id -> first upcoming pass
     next_pass: dict[str, dict[int, dict]] = field(default_factory=dict)
 
 
@@ -55,8 +43,7 @@ def _zone(name: str | None):
 
 
 def load_observers(mongo_db, settings: Settings) -> list[Observer]:
-    """Distinct users.observer_id with the observer's name and time zone; the .env
-    observer when no user has one (same rule as the propagation job)."""
+    """Distinct observers from the users, or the .env observer."""
     observers: dict[str, Observer] = {}
     for u in mongo_db.users.find(
         {"observer_id": {"$type": "string"}}, {"observer_id": 1, "settings.observer": 1}
@@ -73,7 +60,7 @@ def load_observers(mongo_db, settings: Settings) -> list[Observer]:
 
 
 def build_context(session, mongo_db, settings: Settings, now: datetime | None = None) -> TrackingContext | None:
-    """Read the next-24-hour passes once per observer. None if Cassandra fails here."""
+    """Read the next-24-hour passes once per observer."""
     if session is None:
         return None
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
@@ -82,9 +69,9 @@ def build_context(session, mongo_db, settings: Settings, now: datetime | None = 
         for obs in ctx.observers:
             first: dict[int, dict] = {}
             for p in tracking.upcoming_passes(session, obs.observer_id, now, PASS_HOURS):
-                first.setdefault(p["norad_id"], p)  # soonest first
+                first.setdefault(p["norad_id"], p)
             ctx.next_pass[obs.observer_id] = first
-    except Exception as exc:  # the sheets still carry their MongoDB lines
+    except Exception as exc:
         log.warning("fact sheets without Cassandra figures: %s: %s", type(exc).__name__, exc)
         return None
     return ctx
@@ -103,17 +90,14 @@ def satellite_lines(ctx: TrackingContext | None, satellite: dict) -> tuple[list[
     lines: list[str] = []
     fields: dict = {}
     try:
-        # current altitude (Q2): only the prediction for the current minute
         pos = tracking.current_position(ctx.session, norad, ctx.now)
         if pos:
-            # altitude only: latitude and longitude change every minute and would make
-            # the sheet longer without helping retrieval (the model reads 256 wordpieces)
+            # altitude only, lat/lon change every minute
             lines.append(
                 f"Current altitude {pos['alt_km']:.0f} km at {pos['ts']:%Y-%m-%d %H:%M} UTC."
             )
             fields["current_altitude_km"] = round(float(pos["alt_km"]), 1)
 
-        # two-week altitude trend (Q4): the months touched by the 14-day window
         history = tracking.element_history(
             ctx.session, norad, satellite.get("latest_elements_epoch"), months=2, now=ctx.now
         )
@@ -140,7 +124,6 @@ def satellite_lines(ctx: TrackingContext | None, satellite: dict) -> tuple[list[
                 )
             fields["mean_altitude_km"] = round(float(newest["mean_altitude_km"]), 1)
 
-        # next pass (Q5) over each observer
         for obs in ctx.observers:
             p = ctx.next_pass.get(obs.observer_id, {}).get(norad)
             if p is None:
@@ -155,7 +138,7 @@ def satellite_lines(ctx: TrackingContext | None, satellite: dict) -> tuple[list[
                 parts.append(f"sets at {_hm(p['set_ts'], obs.zone)} local time")
             lines.append(", ".join(parts) + ".")
             fields.setdefault("next_pass_rise", p["rise_ts"].isoformat())
-    except Exception as exc:  # one failing read leaves this sheet with what it has
+    except Exception as exc:
         log.warning("NORAD %s: Cassandra figures incomplete: %s: %s", norad, type(exc).__name__, exc)
     if lines:
         lines.append(f"Tracking figures as of {ctx.now:%Y-%m-%d %H:%M} UTC.")

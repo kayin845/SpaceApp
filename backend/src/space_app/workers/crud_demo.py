@@ -1,10 +1,6 @@
-"""Create, read, update and delete a disposable fixture in every store (SCRUM-67).
+"""Create, read, update and delete a throwaway record in every store.
 
     python -m space_app.workers.crud_demo --out evidence/crud_demo.json
-
-Writes go through the store modules (the administrative path); reads go through the
-same JSON API routes and query functions the web client uses. Every id is
-disposable and the run ends by checking that nothing is left behind.
 """
 
 from __future__ import annotations
@@ -41,7 +37,6 @@ class Recorder:
                            "result": result, "ok": bool(ok)})
 
 
-# ---------------------------------------------------------------- MongoDB
 def mongo_crud(db: Database, api: TestClient, rec: Recorder) -> None:
     satellite = {"_id": SAT_ID, "norad_id": NORAD, "name": "DEMO CRUD SAT", "tracked": False,
                  "status": "unknown", "match_status": "unmatched", "orbit": {"class": "LEO"}}
@@ -76,7 +71,6 @@ def mongo_crud(db: Database, api: TestClient, rec: Recorder) -> None:
     rec.add("mongodb", "delete satellite and pad", "delete_one + GET", f"GET -> {gone}", gone == 404)
 
 
-# ---------------------------------------------------------------- Dgraph
 def dgraph_crud(api: TestClient, rec: Recorder) -> None:
     with closing(dgraph.get_client(Settings())) as client:
         client.txn().mutate(set_obj=[
@@ -126,7 +120,6 @@ def _delete_dgraph_fixture(client) -> None:
         client.txn().mutate(del_obj=[{"uid": uid} for uid in uids], commit_now=True)
 
 
-# ---------------------------------------------------------------- ChromaDB
 def chroma_crud(rec: Recorder) -> None:
     try:
         from ..queries import retrieval
@@ -171,7 +164,6 @@ def _chroma_leftovers() -> int:
     return len(collection.get(ids=[CHUNK_ID])["ids"])
 
 
-# ---------------------------------------------------------------- run
 def cleanup(db: Database) -> dict:
     db.satellites.delete_one({"_id": SAT_ID})
     db.pads.delete_one({"_id": PAD_ID})
@@ -189,7 +181,7 @@ def run(db: Database) -> dict:
     from ..api.main import app
 
     rec = Recorder()
-    cleanup(db)  # a previous interrupted run
+    cleanup(db)  # leftovers from an interrupted run
     with TestClient(app) as api:
         mongo_crud(db, api, rec)
         dgraph_crud(api, rec)
@@ -210,7 +202,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--out", type=Path, help="write the JSON report here")
     args = parser.parse_args()
-    os.environ.setdefault("ASK_WARM_UP", "0")  # the demo never calls the language model
+    os.environ.setdefault("ASK_WARM_UP", "0")
     db = mongo.get_db(Settings())
     try:
         report = run(db)

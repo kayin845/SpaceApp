@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}{{ launch.name }} · Space App{% endblock %}
+{% block content %}
+<h1>{{ launch.name }}</h1>
+<p class="sub">
+  {{ launch.net.strftime("%Y-%m-%d %H:%M UTC") if launch.net else "Date to be determined" }}
+  · <span class="badge">{{ launch.status or "unknown" }}</span>
+</p>
+
+<div class="card">
+  <dl class="kv">
+    <dt>Provider</dt>
+    <dd>{% if launch.provider %}<a href="/agencies/{{ launch.provider._id }}">{{ launch.provider.name }}</a>{% else %}—{% endif %}</dd>
+    <dt>Rocket</dt><dd>{{ launch.rocket.name if launch.rocket else "—" }}</dd>
+    <dt>Pad</dt>
+    <dd>{{ launch.pad.name if launch.pad else "—" }}{% if launch.pad and launch.pad.country_code %} <span class="muted">({{ launch.pad.country_code }})</span>{% endif %}</dd>
+    <dt>Target orbit</dt><dd>{{ launch.mission.orbit if launch.mission and launch.mission.orbit else "—" }}</dd>
+    <dt>Mission type</dt><dd>{{ launch.mission.type if launch.mission and launch.mission.type else "—" }}</dd>
+  </dl>
+</div>
+
+<h2>Mission</h2>
+<p class="prose">
+  {{ launch.mission.description if launch.mission and launch.mission.description else "No mission description" }}
+</p>
+
+<h2>Deployed satellites ({{ launch.satellites | length }})</h2>
+{% if launch.satellites %}
+  <div class="scroll">
+    <table>
+      <thead><tr><th class="num">NORAD</th><th>Name</th><th>Orbit class</th><th>Status</th></tr></thead>
+      <tbody>
+      {% for s in launch.satellites %}
+        <tr>
+          <td class="num">{{ s.norad_id }}</td>
+          <td><a href="/satellites/{{ s._id }}">{{ s.name }}</a></td>
+          <td>{{ s.orbit.class if s.orbit and s.orbit.class else "—" }}</td>
+          <td>{{ s.status or "—" }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+{% else %}
+  <p class="empty">No satellites are linked to this launch.</p>
+{% endif %}
+{% endblock %}

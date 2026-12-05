@@ -1,4 +1,4 @@
-"""Launch Library 2: fetch launches and map them to launches, agencies, rockets and pads documents."""
+"""Launch Library 2: launches, agencies, rockets and pads."""
 
 from __future__ import annotations
 
@@ -48,7 +48,6 @@ def fetch_historical_launches(settings: Settings, offline: bool) -> Iterator[dic
         yield data
 
 
-# ---------------------------------------------------------------- small helpers
 def _name(x: Any) -> str | None:
     return x.get("name") if isinstance(x, dict) else x
 
@@ -88,7 +87,6 @@ def agency_id(raw_id: Any) -> str:
     return f"agency_{raw_id}"
 
 
-# ---------------------------------------------------------------- mapping
 def map_agency(a: dict) -> dict:
     return {
         "_id": agency_id(a["id"]),
@@ -130,7 +128,7 @@ def map_pad(p: dict) -> dict:
         "name": p.get("name"),
         "location_name": loc.get("name"),
         "country_code": _country(loc.get("country_code") or loc.get("country")),
-        # GeoJSON order is [longitude, latitude]; LL2 sends both as strings
+        # GeoJSON is [lon, lat]
         "location": {"type": "Point", "coordinates": [lon, lat]}
         if lat is not None and lon is not None
         else None,
@@ -158,7 +156,6 @@ def map_launch(raw: dict) -> dict:
         "name": raw.get("name"),
         "net": parse_dt(raw.get("net")),
         "status": _abbrev(raw.get("status")),
-        # Extended Reference: _id plus the fields list pages show
         "provider": {
             "_id": agency_id(lsp["id"]),
             "name": lsp.get("name"),
@@ -184,8 +181,6 @@ def map_launch(raw: dict) -> dict:
         }
         if isinstance(mission, dict)
         else None,
-        # International designator of the launch (e.g. "1998-067"), used to match satellites.
-        # Only stored when the API provides it.
         "launch_designator": raw.get("launch_designator"),
     }
     return {

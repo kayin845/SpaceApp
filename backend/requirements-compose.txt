@@ -39,8 +39,7 @@ uvloop==0.23.0
 watchfiles==1.3.0
 websockets==17.4
 wrapt==2.5.2
-# Ask assistant (the chroma extra). torch resolves to the CPU wheel through the
-# PyTorch CPU index added in the Dockerfile.
+# Ask assistant (chroma extra); torch comes from the CPU index
 chromadb==1.5.8
 huggingface_hub==0.36.2
 numpy==2.5.5

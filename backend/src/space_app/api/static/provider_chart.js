@@ -1,6 +1,4 @@
-// Horizontal bars: comparing one magnitude across providers, so one hue and no
-// legend. Values are labelled directly on the bars; the table below is the
-// equivalent text view. Colours come from the CSS tokens.
+// Launches per provider as horizontal bars.
 (function () {
   const rows = JSON.parse(document.getElementById("provider-data").textContent);
   if (!rows.length) return;
@@ -39,7 +37,6 @@
           label: "Upcoming launches",
           data: rows.map((r) => r.launches),
           backgroundColor: series,
-          // round only the data end of the bar
           borderRadius: { topLeft: 0, bottomLeft: 0, topRight: 4, bottomRight: 4 },
           borderSkipped: false,
           barPercentage: 0.78,
@@ -52,7 +49,7 @@
       maintainAspectRatio: false,
       layout: { padding: { right: 28 } },
       plugins: {
-        legend: { display: false }, // a single series is named by the heading
+        legend: { display: false },
         tooltip: {
           displayColors: false,
           callbacks: {

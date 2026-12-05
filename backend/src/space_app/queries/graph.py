@@ -152,7 +152,7 @@ def satellite_following(client: DgraphClient, user_xid: str, satellite_xid: str)
 
 
 def followed_satellites(client: DgraphClient, user_xid: str) -> list[dict] | None:
-    """FR-23: the satellites a user follows, by name. None if the user is not in the graph."""
+    """Satellites a user follows, or None if the user isn't in the graph."""
     users = _query(client, FOLLOWED_SATELLITES, {"$user": user_xid})["user"]
     if len(users) > 1:
         raise DuplicateEntityError("The account has a duplicate catalog ID.")
@@ -168,7 +168,7 @@ def followed_satellites(client: DgraphClient, user_xid: str) -> list[dict] | Non
 def set_satellite_follow(
     client: DgraphClient, user_xid: str, satellite_xid: str, *, following: bool
 ) -> bool:
-    """Set the requested edge state. Return false if either node has not been synced."""
+    """Add or remove the follow edge. False if either node isn't synced yet."""
     with client.begin(timeout=5) as txn:
         result = json.loads(txn.query(
             SATELLITE_FOLLOW, variables={"$user": user_xid, "$satellite": satellite_xid}, timeout=5

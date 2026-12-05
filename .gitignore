@@ -6,3 +6,8 @@ __pycache__/
 # API snapshots.
 data/snapshots/*
 !data/snapshots/.gitkeep
+
+# Only the README is kept as documentation.
+*.md
+!README.md
+*.pdf

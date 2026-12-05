@@ -40,7 +40,6 @@ def _read_catalog(mongo_db: Database) -> tuple[dict, dict]:
         if source in nodes and target in nodes:
             edges[source, predicate].add(target)
 
-    # Explicit constellation records can supply an ID and an operator reference.
     constellations = {
         doc["name"]: doc for doc in mongo_db["constellations"].find({})
     }

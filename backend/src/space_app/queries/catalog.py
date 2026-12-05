@@ -1,14 +1,4 @@
-"""The MongoDB module of the API gateway: every catalog read, one function per page.
-
-    upcoming_launches   the launch list, filtered by provider or by target orbit
-    launch_detail       launch page with its deployed satellites
-    search_satellites   satellite search by name, by constellation, or both
-    satellite_detail    satellite page, with the link to its launch
-    agency_detail       agency page with its 5 most recent launches
-    pads_near           launch pads within a distance of a point
-    demo_users          the seeded demo users to sign in as
-
-"""
+"""MongoDB catalog reads, one function per page."""
 
 from __future__ import annotations
 
@@ -33,7 +23,6 @@ def _now(now: datetime | None = None) -> datetime:
     return now or datetime.now(timezone.utc)
 
 
-# ---------------------------------------------------------------- launch list
 def upcoming_launches(
     db: Database,
     provider_id: str | None = None,
@@ -43,10 +32,7 @@ def upcoming_launches(
     now: datetime | None = None,
     upcoming: bool = True,
 ) -> dict:
-    """One page of launches, soonest first, with the total so the UI can page (P2).
-
-    provider_id and orbit are optional and combine.
-    """
+    """One page of launches, soonest first, plus the total."""
     if page < 1:
         raise ValidationError("page must be 1 or more")
     if not 1 <= page_size <= 100:
@@ -62,7 +48,7 @@ def upcoming_launches(
     result = next(iter(db.launches.aggregate(pipeline)), {})
     total = next((t["n"] for t in result.get("total", [])), 0)
     return {
-        "items": result.get("items", []),  # may be empty
+        "items": result.get("items", []),
         "total": total,
         "page": page,
         "page_size": page_size,
@@ -71,7 +57,6 @@ def upcoming_launches(
 
 
 def launch_filter_options(db: Database, now: datetime | None = None) -> dict:
-    """The provider and orbit choices for the two filters."""
     match = {"net": {"$gte": _now(now)}}
     providers = db.launches.aggregate(
         [
@@ -96,16 +81,11 @@ def launch_filter_options(db: Database, now: datetime | None = None) -> dict:
     return {"providers": list(providers), "orbits": list(orbits)}
 
 
-# ---------------------------------------------------------------- launch page
 def launch_detail(db: Database, launch_id: str) -> dict | None:
-    """The launch document with the satellites it deployed (P3).
-
-    None when the id does not exist; `mission` may be absent.
-    """
+    """Launch with its deployed satellites, or None."""
     return next(iter(db.launches.aggregate(pipelines.launch_page(launch_id))), None)
 
 
-# ---------------------------------------------------------------- satellite search
 SATELLITE_LIST_FIELDS = {
     "norad_id": 1,
     "name": 1,
@@ -122,13 +102,9 @@ def search_satellites(
     constellation: str | None = None,
     limit: int = DEFAULT_PAGE_SIZE,
 ) -> list[dict]:
-    """Case-insensitive search on name, optionally narrowed to one constellation.
-
-    At least one of the two must be given. The collation index serves the sort;
-    the substring match itself is a scan.
-    """
+    """Case-insensitive name search, optionally within one constellation."""
     query: dict = {}
-    text = (text or "").strip() or None  # a blank name box means "no name filter"
+    text = (text or "").strip() or None
     if text is not None:
         if len(text) < MIN_SEARCH_CHARS:
             raise ValidationError(
@@ -149,18 +125,12 @@ def search_satellites(
 
 
 def constellations(db: Database) -> list[str]:
-    """The choices for the constellation filter."""
     return sorted(c for c in db.satellites.distinct("constellation") if c)
 
 
-# ---------------------------------------------------------------- satellite page
 def satellite_detail(
     db: Database, satellite_id: str | None = None, norad_id: int | None = None
 ) -> dict | None:
-    """The satellite page: catalog data, orbit figures and the launch reference.
-
-    An unmatched satellite has no `launch`.
-    """
     if satellite_id:
         query = {"_id": satellite_id}
     elif norad_id is not None:
@@ -170,12 +140,8 @@ def satellite_detail(
     return db.satellites.find_one(query)
 
 
-# ---------------------------------------------------------------- agency page
 def agency_detail(db: Database, agency_id: str) -> dict | None:
-    """The agency page, one read: P1 computed `stats` and `recent_launches` already.
-
-    An agency that only builds rockets lists those instead.
-    """
+    """Agency page. stats and recent_launches are precomputed by P1."""
     agency = db.agencies.find_one({"_id": agency_id})
     if agency is None:
         return None
@@ -189,7 +155,6 @@ def agency_detail(db: Database, agency_id: str) -> dict | None:
     return agency
 
 
-# ---------------------------------------------------------------- pads near a point
 def pads_near(
     db: Database,
     lon: float,
@@ -197,10 +162,7 @@ def pads_near(
     radius_km: float = DEFAULT_RADIUS_KM,
     now: datetime | None = None,
 ) -> list[dict]:
-    """Pads within radius_km, nearest first, with distance and past-launch count (P4).
-
-    Pads without coordinates have no `location` and are left out by $geoNear.
-    """
+    """Pads within radius_km, nearest first."""
     try:
         lon, lat, radius_km = float(lon), float(lat), float(radius_km)
     except (TypeError, ValueError):
@@ -214,15 +176,11 @@ def pads_near(
     return list(db.pads.aggregate(pipelines.pads_near(lon, lat, radius_km, _now(now))))
 
 
-# ---------------------------------------------------------------- P5
 def constellation_summary(db: Database) -> list[dict]:
-    """One summary per constellation (P5)."""
     return list(db.satellites.aggregate(pipelines.constellation_summary()))
 
 
-# ---------------------------------------------------------------- demo users
 def demo_users(db: Database) -> list[dict]:
-    """The seeded demo users offered by the sign-in menu; no passwords stored."""
     return list(
         db.users.find({}, {"username": 1, "display_name": 1, "settings": 1}).sort(
             "username", 1

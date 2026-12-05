@@ -1,25 +1,15 @@
-"""
-
-P1  agency and rocket statistics      end of every ingestion run
-P2  launch catalog list               every catalog request
-P3  launch page + deployed satellites every launch page
-P4  pads near a point                 every nearby-pads search
-P5  constellation summary             index sync, before fact sheets
-P6  ingestion quality report          end of every ingestion run
-"""
+"""MongoDB aggregation pipelines P1-P6."""
 
 from __future__ import annotations
 
 from datetime import datetime
 
-# older records use the long form
 SUCCESS_STATUSES = ("Success", "Launch Successful")
 RECENT_LIMIT = 5
 
 
-# ---------------------------------------------------------------- P1
 def agency_stats(now: datetime) -> list[dict]:
-    """Computed + Subset: stats and the 5 newest launches, merged into `agencies`."""
+    """Stats and the 5 newest launches, merged into agencies."""
     return _stats_pipeline("$provider._id", "agencies", now)
 
 
@@ -63,7 +53,7 @@ def _stats_pipeline(group_key: str, into: str, now: datetime) -> list[dict]:
                 "recent_launches": 1,
             }
         },
-        # discard: never create a document ingestion did not import
+        # never create a document ingestion didn't import
         {
             "$merge": {
                 "into": into,
@@ -75,7 +65,6 @@ def _stats_pipeline(group_key: str, into: str, now: datetime) -> list[dict]:
     ]
 
 
-# ---------------------------------------------------------------- P2
 LIST_FIELDS = {
     "name": 1,
     "net": 1,
@@ -120,7 +109,6 @@ def launch_catalog(
     ]
 
 
-# ---------------------------------------------------------------- P3
 def launch_page(launch_id: str) -> list[dict]:
     """The launch document with the satellites it deployed."""
     return [
@@ -147,12 +135,8 @@ def launch_page(launch_id: str) -> list[dict]:
     ]
 
 
-# ---------------------------------------------------------------- P4
 def pads_near(lon: float, lat: float, radius_km: float, now: datetime) -> list[dict]:
-    """Pads by distance, each with its number of past launches.
-
-    $geoNear must be the first stage, and sorts by distance on its own.
-    """
+    """Pads by distance with their past-launch count. $geoNear has to be the first stage."""
     return [
         {
             "$geoNear": {
@@ -184,7 +168,6 @@ def pads_near(lon: float, lat: float, radius_km: float, now: datetime) -> list[d
     ]
 
 
-# ---------------------------------------------------------------- P5
 def constellation_summary() -> list[dict]:
     """Counts and averages per constellation, decayed objects excluded."""
     return [
@@ -206,7 +189,6 @@ def constellation_summary() -> list[dict]:
     ]
 
 
-# ---------------------------------------------------------------- P6
 def ingestion_report() -> list[dict]:
     """Three counts in one result: match status, orbit classes, missing elements."""
     return [

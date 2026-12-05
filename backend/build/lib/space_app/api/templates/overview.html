@@ -1,0 +1,76 @@
+{% extends "base.html" %}
+{% block title %}Overview · Space App{% endblock %}
+{% block head %}
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+{% endblock %}
+{% block content %}
+<h1>Catalog overview</h1>
+<p class="sub">What the last ingestion run produced.</p>
+
+<h2>Upcoming launches by provider</h2>
+<div class="chart-wrap">
+  <div class="chart-box"><canvas id="provider-chart" aria-describedby="provider-table"></canvas></div>
+</div>
+
+<div class="scroll" style="margin-top:14px">
+  <table id="provider-table">
+    <caption class="muted" style="text-align:left;padding:8px 12px">
+      Every provider with an upcoming launch. The chart shows the top {{ chart_providers | length }}.
+    </caption>
+    <thead><tr><th>Provider</th><th class="num">Upcoming launches</th></tr></thead>
+    <tbody>
+    {% for p in providers %}
+      <tr>
+        <td><a href="/launches?provider={{ p._id }}">{{ p.name or p._id }}</a></td>
+        <td class="num">{{ p.launches }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<h2>Constellations</h2>
+{% if constellations %}
+  {% for c in constellations %}
+    <div class="tiles">
+      <div class="tile" style="min-width:190px">
+        <div class="label">Constellation</div>
+        <div class="value" style="font-size:20px">{{ c._id }}</div>
+      </div>
+      <div class="tile"><div class="label">Satellites</div><div class="value">{{ c.satellites }}</div></div>
+      <div class="tile"><div class="label">Operational</div><div class="value">{{ c.operational }}</div></div>
+      <div class="tile">
+        <div class="label">Avg inclination</div>
+        <div class="value">{{ "%.1f" | format(c.avg_inclination_deg) if c.avg_inclination_deg else "—" }}<span class="muted" style="font-size:14px"> °</span></div>
+      </div>
+      <div class="tile">
+        <div class="label">Orbit classes</div>
+        <div class="value" style="font-size:18px">{{ c.orbit_classes | select | join(", ") or "—" }}</div>
+      </div>
+    </div>
+  {% endfor %}
+{% else %}
+  <p class="empty">No constellations in the catalog.</p>
+{% endif %}
+
+<h2>Ingestion quality</h2>
+<div class="card">
+  <dl class="kv">
+    <dt>Match status</dt>
+    <dd>{% for k, v in quality.by_match_status.items() %}{{ k }}: {{ v }}{% if not loop.last %} · {% endif %}{% endfor %}</dd>
+    <dt>Orbit classes</dt>
+    <dd>{% for k, v in quality.by_orbit_class.items() %}{{ k }}: {{ v }}{% if not loop.last %} · {% endif %}{% endfor %}</dd>
+    <dt>Without elements</dt>
+    <dd>{{ quality.missing_elements }}</dd>
+  </dl>
+</div>
+<p class="muted" style="margin-top:10px">
+  Few satellites match a launch because Launch Library 2 only serves the most recent
+  launches, while the tracked groups span decades.
+</p>
+
+<script id="provider-data" type="application/json">
+  {{ chart_providers | tojson }}
+</script>
+<script src="/static/provider_chart.js"></script>
+{% endblock %}

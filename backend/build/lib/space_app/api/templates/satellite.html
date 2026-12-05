@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% block title %}{{ satellite.name }} · Space App{% endblock %}
+{% block content %}
+{% set orbit = satellite.orbit or {} %}
+{% set elements = satellite.latest_elements or {} %}
+<h1>{{ satellite.name }}</h1>
+<p class="sub">NORAD {{ satellite.norad_id }} · {{ satellite.intl_designator or "no designator" }}</p>
+
+<div class="card">
+  <dl class="kv">
+    <dt>Owner</dt><dd>{{ satellite.owner or "—" }}</dd>
+    <dt>Status</dt><dd><span class="badge">{{ satellite.status or "unknown" }}</span></dd>
+    <dt>Object type</dt><dd>{{ satellite.object_type or "—" }}</dd>
+    <dt>Constellation</dt><dd>{{ satellite.constellation or "—" }}</dd>
+    <dt>Launch date</dt><dd>{{ satellite.launch_date.strftime("%Y-%m-%d") if satellite.launch_date else "—" }}</dd>
+    <dt>Decay date</dt><dd>{{ satellite.decay_date.strftime("%Y-%m-%d") if satellite.decay_date else "still in orbit" }}</dd>
+    <dt>Launch</dt>
+    <dd>
+      {% if satellite.launch %}
+        <a href="/launches/{{ satellite.launch._id }}">{{ satellite.launch.name }}</a>
+      {% else %}
+        Launch not identified
+      {% endif %}
+    </dd>
+  </dl>
+</div>
+
+<h2>Orbit</h2>
+<div class="tiles">
+  <div class="tile"><div class="label">Class</div><div class="value">{{ orbit.class or "—" }}</div></div>
+  <div class="tile"><div class="label">Apogee</div><div class="value">{{ orbit.apogee_km or "—" }}<span class="muted" style="font-size:14px"> km</span></div></div>
+  <div class="tile"><div class="label">Perigee</div><div class="value">{{ orbit.perigee_km or "—" }}<span class="muted" style="font-size:14px"> km</span></div></div>
+  <div class="tile"><div class="label">Inclination</div><div class="value">{{ orbit.inclination_deg or "—" }}<span class="muted" style="font-size:14px"> °</span></div></div>
+  <div class="tile"><div class="label">Period</div><div class="value">{{ orbit.period_min or "—" }}<span class="muted" style="font-size:14px"> min</span></div></div>
+</div>
+
+{% if elements %}
+  <h2>Latest element set</h2>
+  <div class="card">
+    <dl class="kv">
+      <dt>Epoch</dt><dd>{{ elements.epoch.strftime("%Y-%m-%d %H:%M UTC") if elements.epoch else "—" }}</dd>
+      <dt>Mean altitude</dt><dd>{{ elements.mean_altitude_km }} km</dd>
+      <dt>Mean motion</dt><dd>{{ elements.mean_motion_rev_per_day }} rev/day</dd>
+      <dt>Eccentricity</dt><dd>{{ elements.eccentricity }}</dd>
+    </dl>
+  </div>
+{% endif %}
+
+<h2>Ground track</h2>
+<div class="pending">
+  Needs the per-minute positions in Cassandra. The map library is already loaded on
+  the Pads page; this panel renders once the propagation job writes those rows.
+</div>
+
+<h2>Altitude since collection started</h2>
+<div class="pending">
+  Needs the element-set history in Cassandra. MongoDB keeps only the latest set,
+  shown above, so there is nothing to plot over time yet.
+</div>
+{% endblock %}

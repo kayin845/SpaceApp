@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}Launches · Space App{% endblock %}
+{% block content %}
+<h1>Launches</h1>
+<p class="sub">Upcoming launches, soonest first. Filter by provider or by target orbit.</p>
+
+<form class="filters" hx-get="/launches" hx-target="#launch-table" hx-push-url="true">
+  <div class="field">
+    <label for="provider">Launch provider</label>
+    <select id="provider" name="provider" hx-trigger="change" hx-get="/launches"
+            hx-target="#launch-table" hx-push-url="true" hx-include="closest form">
+      <option value="">All providers</option>
+      {% for p in filters.providers %}
+        <option value="{{ p._id }}" {% if selected.provider == p._id %}selected{% endif %}>
+          {{ p.name }} ({{ p.launches }})
+        </option>
+      {% endfor %}
+    </select>
+  </div>
+  <div class="field">
+    <label for="orbit">Target orbit</label>
+    <select id="orbit" name="orbit" hx-trigger="change" hx-get="/launches"
+            hx-target="#launch-table" hx-push-url="true" hx-include="closest form">
+      <option value="">All orbits</option>
+      {% for o in filters.orbits %}
+        <option value="{{ o._id }}" {% if selected.orbit == o._id %}selected{% endif %}>
+          {{ o._id }} ({{ o.launches }})
+        </option>
+      {% endfor %}
+    </select>
+  </div>
+  <button class="go" type="submit">Apply</button>
+  <a href="/launches" class="muted">clear</a>
+</form>
+
+<div id="launch-table">
+  {% include "_launch_table.html" %}
+</div>
+{% endblock %}

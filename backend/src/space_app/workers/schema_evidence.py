@@ -1,9 +1,6 @@
-"""Record what the MongoDB validators and unique indexes enforce (SCRUM-65).
+"""Show what the MongoDB validators and unique indexes reject.
 
     python -m space_app.workers.schema_evidence --out evidence/mongo_schema.json
-
-Applies the indexes and validators (idempotent), then tries a valid insert, invalid
-inserts and duplicate identities with disposable ids, and removes them again.
 """
 
 from __future__ import annotations

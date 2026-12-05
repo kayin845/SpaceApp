@@ -1,4 +1,4 @@
-"""Server-rendered pages. A request from HTMX gets only the fragment it asked for."""
+"""Server-rendered pages. HTMX requests get only the fragment."""
 
 from __future__ import annotations
 
@@ -47,7 +47,6 @@ def _is_htmx(request: Request) -> bool:
     return request.headers.get("HX-Request") == "true"
 
 
-# ---------------------------------------------------------------- home
 @router.get("/")
 def home(
     request: Request,
@@ -70,13 +69,13 @@ def home(
 
 
 def _followed(user: dict) -> dict:
-    """FR-23 followed list and FR-25 passes, or the messages to show instead."""
+    """Followed satellites and their passes, or the messages to show instead."""
     followed, error = followed_norad_ids(user)
     if error:
         return {"follows_error": error, "observer": observer_of(user)}
     try:
         passes = followed_passes(get_cassandra(), user, followed)
-    except Exception as exc:  # a Cassandra timeout must not take the home page down
+    except Exception as exc:  # a Cassandra timeout shouldn't take the home page down
         log.warning("passes unavailable: %s: %s", type(exc).__name__, exc)
         passes = {"observer": observer_of(user), "passes": [],
                   "message": "Passes are temporarily unavailable."}
@@ -84,7 +83,6 @@ def _followed(user: dict) -> dict:
             "passes_message": passes["message"], "observer": passes["observer"]}
 
 
-# ---------------------------------------------------------------- sign in
 @router.post("/signin")
 def signin(username: str = Form(...)):
     response = RedirectResponse("/", status_code=303)
@@ -99,7 +97,6 @@ def signout():
     return response
 
 
-# ---------------------------------------------------------------- launch list
 @router.get("/launches")
 def launches(
     request: Request,
@@ -124,7 +121,6 @@ def launches(
     return _render(request, "launches.html", context)
 
 
-# ---------------------------------------------------------------- launch page
 @router.get("/launches/{launch_id}")
 def launch(
     request: Request,
@@ -138,7 +134,6 @@ def launch(
     return _render(request, "launch.html", {"user": user, "launch": found})
 
 
-# ---------------------------------------------------------------- satellite search
 @router.get("/satellites")
 def satellites(
     request: Request,
@@ -166,7 +161,6 @@ def satellites(
     return _render(request, "satellites.html", context)
 
 
-# ---------------------------------------------------------------- satellite page
 @router.get("/satellites/{satellite_id}")
 def satellite(
     request: Request,
@@ -194,7 +188,6 @@ def satellite(
 
 
 def _position(session, sat: dict) -> dict:
-    """FR-18 tiles: the current-minute row or the message instead."""
     if session is None:
         return {"position": None, "position_message": CASSANDRA_UNAVAILABLE}
     try:
@@ -206,7 +199,7 @@ def _position(session, sat: dict) -> dict:
 
 
 def _tracking(sat: dict) -> dict:
-    """Cassandra panels of the satellite page: position, ground track, altitude."""
+    """Cassandra panels on the satellite page."""
     session = get_cassandra()
     context = _position(session, sat)
     if session is None:
@@ -257,7 +250,7 @@ def satellite_position(
     satellite_id: str,
     db: Database = Depends(get_database),
 ):
-    """The position tiles alone, refreshed by HTMX every minute (UC-18 step 3)."""
+    """Position tiles only; HTMX refreshes them every minute."""
     found = catalog.satellite_detail(db, satellite_id=satellite_id)
     if found is None:
         raise HTTPException(status_code=404)
@@ -299,7 +292,6 @@ def satellite_follow(
     return _render(request, "satellite.html", context, status_code=status_code)
 
 
-# ---------------------------------------------------------------- agency page
 @router.get("/agencies/{agency_id}")
 def agency(
     request: Request,
@@ -313,7 +305,6 @@ def agency(
     return _render(request, "agency.html", {"user": user, "agency": found})
 
 
-# ---------------------------------------------------------------- pads near a point
 @router.get("/pads")
 def pads(
     request: Request,
@@ -334,7 +325,6 @@ def pads(
         {
             "user": user,
             "pads": results,
-            # handed to the map script as JSON, so dates and floats stay valid
             "pads_json": jsonable_encoder(results),
             "message": message,
             "centre": {"lat": lat, "lon": lon, "radius_km": radius_km},
@@ -355,7 +345,6 @@ def pad(
     return _render(request, "catalog_source.html", {"user": user, "record": record, "entity_type": "pad"})
 
 
-# ---------------------------------------------------------------- overview
 @router.get("/overview")
 def overview(
     request: Request,

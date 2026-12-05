@@ -1,26 +1,7 @@
-"""The Scheduler of the use cases: keeps the Cassandra data rolling after the seed.
+"""Loop that keeps tracking data fresh after the seed: CelesTrak refresh,
+propagation, and the fact sheets every few cycles.
 
-    python -m space_app.workers.scheduler            # loop forever
-    python -m space_app.workers.scheduler --once     # one cycle now, then exit
-
-The first cycle starts SCHEDULER_FIRST_DELAY_MINUTES after start-up (default: one
-interval), because in Compose the scheduler starts right after the seed, which has
-just done all of this. Each cycle (every SCHEDULER_INTERVAL_MINUTES, default 60):
-  1. CelesTrak ingestion (UC-04). A snapshot younger than 2 hours is reused, so a
-     new download, and therefore new element-set rows, happens about every 2 hours.
-     Without network access the saved snapshot is replayed, which is idempotent.
-  2. Propagation and passes for the next 24 hours (UC-17, UC-24), incremental: a
-     satellite whose element set has not changed gets only the minutes after its
-     last stored one (about 60 per hourly cycle); one with a new element set gets
-     the full next 24 hours. The past half of the ground track comes from the rows
-     written by earlier cycles and the seed.
-  3. Every FACT_SHEETS_EVERY_CYCLES cycles (default 6), the fact sheets in ChromaDB
-     (UC-32), so the Ask assistant sees the current altitude, trend and next pass;
-     each sheet states the time of its figures. Skipped when the chroma extra or the
-     cached embedding model is missing, or ChromaDB is down; tracking continues.
-
-A failing cycle is logged and retried at the next interval; the loop never exits on
-a store error, so a restart of one database does not stop tracking.
+    python -m space_app.workers.scheduler [--once]
 """
 
 from __future__ import annotations
@@ -54,7 +35,7 @@ def refresh_fact_sheets(settings: Settings, db, session) -> dict | str:
             db, collection, model, datetime.now(timezone.utc).date(),
             cassandra_session=session, settings=settings,
         )
-    except Exception as exc:  # model not cached, ChromaDB down
+    except Exception as exc:
         log.warning("fact sheets skipped: %s: %s", type(exc).__name__, exc)
         return f"skipped: {type(exc).__name__}"
 
@@ -108,7 +89,6 @@ def main(argv: list[str] | None = None) -> int:
     while True:
         started = time.monotonic()
         n += 1
-        # cycle 1 after the delay, then every `every` cycles
         sheets = bool(every) and (args.once or (n - 1) % every == 0)
         try:
             summary = cycle(settings, online=not args.offline, fact_sheets=sheets)
@@ -120,7 +100,7 @@ def main(argv: list[str] | None = None) -> int:
                 p["satellites_propagated"], p["positions_written"], p["positions_kept"],
                 p["passes_written"], summary.get("fact_sheets", "not this cycle"),
             )
-        except Exception as exc:  # noqa: BLE001 - keep the loop alive
+        except Exception as exc:  # noqa: BLE001
             log.error("cycle failed: %s: %s", type(exc).__name__, exc)
             if args.once:
                 return 1
