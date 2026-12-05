@@ -1,4 +1,4 @@
-# Backend image: THis launch the full API 
+# Backend image for the API, seeder and scheduler
 FROM python:3.12-slim
 
 #Env. variables
@@ -11,14 +11,11 @@ ENV PYTHONUNBUFFERED=1 \
 #Change the work-directory
 WORKDIR /app
 
-# Install the locked Compose runtime before copying application source.
-# The chroma extra powers seed step 5 and the Ask assistant; the PyTorch CPU
-# index keeps torch to the CPU wheel instead of the multi-GB CUDA build.
+# chroma extra for Ask; the CPU index avoids the multi-GB CUDA torch build
 COPY pyproject.toml requirements-compose.txt ./
 RUN python -m pip install pip==26.3 setuptools==84.2.1 wheel==0.48.0 \
  && python - <<'PY' > /tmp/requirements.txt
 import tomllib
-#install dependencies
 with open("pyproject.toml", "rb") as fh:
     project = tomllib.load(fh)["project"]
 print("\n".join(project["dependencies"] + project["optional-dependencies"]["chroma"]))

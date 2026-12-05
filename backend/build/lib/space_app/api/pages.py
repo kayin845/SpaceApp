@@ -1,0 +1,209 @@
+"""Server-rendered pages. A request from HTMX gets only the fragment it asked for."""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import RedirectResponse
+from pymongo.database import Database
+
+from ..queries import catalog
+from ..workers.ingest import quality_report
+from .deps import USER_COOKIE, current_user, get_database
+
+router = APIRouter(include_in_schema=False)
+
+PROVIDER_CHART_LIMIT = 10
+
+
+def _render(request: Request, name: str, context: dict):
+    from .main import templates
+
+    return templates.TemplateResponse(request, name, context)
+
+
+def _is_htmx(request: Request) -> bool:
+    return request.headers.get("HX-Request") == "true"
+
+
+# ---------------------------------------------------------------- home
+@router.get("/")
+def home(
+    request: Request,
+    db: Database = Depends(get_database),
+    user: dict | None = Depends(current_user),
+):
+    counts = {
+        name: db[name].count_documents({})
+        for name in ("launches", "satellites", "agencies", "rockets", "pads")
+    }
+    return _render(
+        request,
+        "home.html",
+        {
+            "user": user,
+            "users": catalog.demo_users(db),
+            "counts": counts,
+            "next_launches": catalog.upcoming_launches(db, page_size=5)["items"],
+        },
+    )
+
+
+# ---------------------------------------------------------------- sign in
+@router.post("/signin")
+def signin(username: str = Form(...)):
+    response = RedirectResponse("/", status_code=303)
+    response.set_cookie(USER_COOKIE, username, httponly=True, samesite="lax")
+    return response
+
+
+@router.post("/signout")
+def signout():
+    response = RedirectResponse("/", status_code=303)
+    response.delete_cookie(USER_COOKIE)
+    return response
+
+
+# ---------------------------------------------------------------- launch list
+@router.get("/launches")
+def launches(
+    request: Request,
+    provider: str | None = None,
+    orbit: str | None = None,
+    page: int = 1,
+    past: bool = False,
+    db: Database = Depends(get_database),
+    user: dict | None = Depends(current_user),
+):
+    result = catalog.upcoming_launches(
+        db, provider_id=provider, orbit=orbit, page=page, upcoming=not past
+    )
+    context = {
+        "user": user,
+        "result": result,
+        "filters": catalog.launch_filter_options(db),
+        "selected": {"provider": provider, "orbit": orbit, "past": past},
+    }
+    if _is_htmx(request):
+        return _render(request, "_launch_table.html", context)
+    return _render(request, "launches.html", context)
+
+
+# ---------------------------------------------------------------- launch page
+@router.get("/launches/{launch_id}")
+def launch(
+    request: Request,
+    launch_id: str,
+    db: Database = Depends(get_database),
+    user: dict | None = Depends(current_user),
+):
+    found = catalog.launch_detail(db, launch_id)
+    if found is None:
+        raise HTTPException(status_code=404)
+    return _render(request, "launch.html", {"user": user, "launch": found})
+
+
+# ---------------------------------------------------------------- satellite search
+@router.get("/satellites")
+def satellites(
+    request: Request,
+    q: str | None = None,
+    constellation: str | None = None,
+    db: Database = Depends(get_database),
+    user: dict | None = Depends(current_user),
+):
+    results, message = [], None
+    if q or constellation:
+        try:
+            results = catalog.search_satellites(db, text=q, constellation=constellation)
+        except catalog.ValidationError as exc:
+            message = str(exc)
+    context = {
+        "user": user,
+        "results": results,
+        "message": message,
+        "constellations": catalog.constellations(db),
+        "selected": {"q": q or "", "constellation": constellation},
+        "searched": bool(q or constellation),
+    }
+    if _is_htmx(request):
+        return _render(request, "_satellite_table.html", context)
+    return _render(request, "satellites.html", context)
+
+
+# ---------------------------------------------------------------- satellite page
+@router.get("/satellites/{satellite_id}")
+def satellite(
+    request: Request,
+    satellite_id: str,
+    db: Database = Depends(get_database),
+    user: dict | None = Depends(current_user),
+):
+    found = catalog.satellite_detail(db, satellite_id=satellite_id)
+    if found is None:
+        raise HTTPException(status_code=404)
+    return _render(request, "satellite.html", {"user": user, "satellite": found})
+
+
+# ---------------------------------------------------------------- agency page
+@router.get("/agencies/{agency_id}")
+def agency(
+    request: Request,
+    agency_id: str,
+    db: Database = Depends(get_database),
+    user: dict | None = Depends(current_user),
+):
+    found = catalog.agency_detail(db, agency_id)
+    if found is None:
+        raise HTTPException(status_code=404)
+    return _render(request, "agency.html", {"user": user, "agency": found})
+
+
+# ---------------------------------------------------------------- pads near a point
+@router.get("/pads")
+def pads(
+    request: Request,
+    lat: float = 28.5,
+    lon: float = -80.6,
+    radius_km: float = catalog.DEFAULT_RADIUS_KM,
+    db: Database = Depends(get_database),
+    user: dict | None = Depends(current_user),
+):
+    results, message = [], None
+    try:
+        results = catalog.pads_near(db, lon=lon, lat=lat, radius_km=radius_km)
+    except catalog.ValidationError as exc:
+        message = str(exc)
+    return _render(
+        request,
+        "pads.html",
+        {
+            "user": user,
+            "pads": results,
+            # handed to the map script as JSON, so dates and floats stay valid
+            "pads_json": jsonable_encoder(results),
+            "message": message,
+            "centre": {"lat": lat, "lon": lon, "radius_km": radius_km},
+        },
+    )
+
+
+# ---------------------------------------------------------------- overview
+@router.get("/overview")
+def overview(
+    request: Request,
+    db: Database = Depends(get_database),
+    user: dict | None = Depends(current_user),
+):
+    providers = catalog.launch_filter_options(db)["providers"]
+    return _render(
+        request,
+        "overview.html",
+        {
+            "user": user,
+            "providers": providers,
+            "chart_providers": providers[:PROVIDER_CHART_LIMIT],
+            "constellations": catalog.constellation_summary(db),
+            "quality": quality_report(db),
+        },
+    )

@@ -17,7 +17,6 @@ def _dt(value: datetime | None) -> str:
     return value.strftime("%Y-%m-%d %H:%M") if isinstance(value, datetime) else "TBD"
 
 
-# ---------------------------------------------------------------- launch list
 def cmd_launches(db, args) -> None:
     page = catalog.upcoming_launches(
         db,
@@ -45,7 +44,6 @@ def cmd_launches(db, args) -> None:
     print(f"\nids: {', '.join(l['_id'] for l in page['items'][:5])} ...")
 
 
-# ---------------------------------------------------------------- launch page
 def cmd_launch(db, args) -> None:
     launch = catalog.launch_detail(db, args.launch_id)
     if launch is None:
@@ -75,7 +73,6 @@ def cmd_launch(db, args) -> None:
         print("      none linked")
 
 
-# ---------------------------------------------------------------- satellite search
 def cmd_satellites(db, args) -> None:
     rows = catalog.search_satellites(
         db, text=args.name, constellation=args.constellation, limit=args.page_size
@@ -92,7 +89,6 @@ def cmd_satellites(db, args) -> None:
         )
 
 
-# ---------------------------------------------------------------- satellite page
 def cmd_satellite(db, args) -> None:
     sat = catalog.satellite_detail(db, satellite_id=args.sat_id, norad_id=args.norad)
     if sat is None:
@@ -124,7 +120,6 @@ def cmd_satellite(db, args) -> None:
         print("  launch           Launch not identified")
 
 
-# ---------------------------------------------------------------- agency page
 def cmd_agency(db, args) -> None:
     agency = catalog.agency_detail(db, args.agency_id)
     if agency is None:
@@ -150,7 +145,6 @@ def cmd_agency(db, args) -> None:
             print(f"      {r.get('name')}  (family {r.get('family') or '-'})")
 
 
-# ---------------------------------------------------------------- pads near a point
 def cmd_pads(db, args) -> None:
     rows = catalog.pads_near(db, lon=args.lon, lat=args.lat, radius_km=args.radius)
     if not rows:
@@ -165,7 +159,6 @@ def cmd_pads(db, args) -> None:
         )
 
 
-# ---------------------------------------------------------------- lists and reports
 def cmd_filters(db, args) -> None:
     options = catalog.launch_filter_options(db)
     print("providers with upcoming launches:")
@@ -205,7 +198,6 @@ def cmd_report(db, args) -> None:
         print(f"  {key:<20} {value}")
 
 
-# ---------------------------------------------------------------- tracking (Cassandra)
 def _sat_for_tracking(db, norad: int) -> dict:
     sat = catalog.satellite_detail(db, norad_id=norad) or {}
     return {"name": sat.get("name") or f"NORAD {norad}",
@@ -301,7 +293,6 @@ def cmd_passes(db, args) -> None:
 CASSANDRA_COMMANDS = {"position", "track", "elements", "history", "passes"}
 
 
-# ---------------------------------------------------------------- entry point
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="Query the Space App catalog (MongoDB) and tracking data (Cassandra).")
     sub = ap.add_subparsers(dest="command", required=True)
@@ -348,7 +339,6 @@ def build_parser() -> argparse.ArgumentParser:
     ):
         sub.add_parser(name, help=help_text).set_defaults(func=func)
 
-    # Cassandra tracking queries (Q1-Q5 in docs/cassandra.md)
     p = sub.add_parser("position", help="Q2: current-minute position")
     p.add_argument("norad", type=int)
     p.set_defaults(func=cmd_position)

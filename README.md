@@ -1,6 +1,6 @@
 # Space App
 
-Browse launches and satellites, explore catalog relationships and ask questions with citations. See the [implementation status](docs/status.md) for working features and gaps, and the [contributor guide](AGENTS.md) for requirements, use cases and database designs. For a step-by-step installation on Linux, including Ask, checks and troubleshooting, see the [setup guide](docs/setup-guide.md).
+Browse launches and satellites, explore catalog relationships and ask questions with citations.
 
 ## Run locally
 
@@ -102,7 +102,7 @@ python -m space_app.workers.cassandra_evidence --out backend/evidence/cassandra.
 
 ## Orbital tracking
 
-Cassandra holds the three tables of the [Cassandra design](docs/cassandra.md):
+Cassandra holds three tables:
 
 | Table | Written by | Read by |
 | --- | --- | --- |
@@ -127,7 +127,7 @@ tracking panels show "not available" messages.
 
 ## Dgraph relationships
 
-The regular seed applies the schema and syncs catalog entities, relationships and demo users. The graph explorer reads neighbours in both directions. The [Dgraph design](docs/dgraph.md) describes the intended model and sample queries.
+The regular seed applies the schema and syncs catalog entities, relationships and demo users. The graph explorer reads neighbours in both directions.
 
 Run the proposal fixture against a disposable Dgraph instance and pass its gRPC address.
 

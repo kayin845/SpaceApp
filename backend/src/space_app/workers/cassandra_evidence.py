@@ -1,14 +1,6 @@
-"""Evidence that the Cassandra layer works (FR-04, FR-17, FR-18, FR-24).
+"""Dump evidence that the Cassandra tables work for one satellite.
 
-    python -m space_app.workers.cassandra_evidence                    # ISS
     python -m space_app.workers.cassandra_evidence --norad 25544 --out evidence/cassandra.json
-
-Read-only. For one satellite it records: the keyspace and the three tables of
-docs/cassandra.md with their keys and column types, which MongoDB field holds the
-same value as each element column, the element-set history, the newest element set, distinct
-minutes in today's position partitions (1,440 expected once the whole UTC day is
-inside the propagation window), the current-minute position, and today's passes
-over the configured observer. Every query fixes a full partition key.
 """
 
 from __future__ import annotations
@@ -28,8 +20,6 @@ def _q(session, cql: str, params: tuple = ()) -> list[dict]:
 
 
 def mongo_alignment(tables: dict) -> dict:
-    """The element columns, and the MongoDB satellites.latest_elements key holding the
-    same value (both come from celestrak.map_elements)."""
     mapping = {
         "norad_id": "satellites.norad_id",
         "epoch": "latest_elements.epoch / latest_elements_epoch",
@@ -82,10 +72,9 @@ def collect(session, settings: Settings, norad_id: int, now: datetime,
     history = tracking.element_history(session, norad_id, latest_epoch, now=now)
     latest = tracking.latest_elements(session, norad_id, latest_epoch)
     if latest:
-        latest = {k: v for k, v in latest.items() if k != "omm"}  # the raw record is long
+        latest = {k: v for k, v in latest.items() if k != "omm"}
 
     def minutes(table: str) -> int:
-        # partition (norad_id, day)
         return _q(session, f"SELECT COUNT(*) AS n FROM {table} WHERE norad_id = %s AND day = %s",
                   (norad_id, today))[0]["n"]
 
@@ -139,7 +128,7 @@ def main(argv: list[str] | None = None) -> int:
         observer_ids = sorted(mongo_db.users.distinct("observer_id")) or None
         sat = mongo_db.satellites.find_one({"norad_id": args.norad}, {"latest_elements_epoch": 1})
         latest_epoch = (sat or {}).get("latest_elements_epoch")
-    except Exception as exc:  # MongoDB is optional here; fall back to the .env observer
+    except Exception as exc:
         print(f"MongoDB not reachable ({type(exc).__name__}); using OBSERVER_ID from .env")
     try:
         session = cassandra.get_session(settings)

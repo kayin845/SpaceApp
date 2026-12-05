@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% block title %}Space App{% endblock %}
+{% block content %}
+<h1>Space App</h1>
+<p class="sub">Orbital-tracking catalog. Browse launches, satellites, agencies and pads.</p>
+
+<div class="tiles">
+  {% for name, total in counts.items() %}
+    <div class="tile">
+      <div class="label">{{ name }}</div>
+      <div class="value">{{ total }}</div>
+    </div>
+  {% endfor %}
+</div>
+
+{% if not user %}
+  <h2>Sign in</h2>
+  <form class="filters" method="post" action="/signin">
+    <div class="field">
+      <label for="username">Demo user (no password)</label>
+      <select id="username" name="username">
+        {% for u in users %}
+          <option value="{{ u.username }}">{{ u.display_name }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <button class="go" type="submit">Sign in</button>
+  </form>
+{% else %}
+  <h2>Signed in as {{ user.display_name }}</h2>
+  <p class="muted">
+    Observer location: {{ user.settings.observer.name if user.settings and user.settings.observer else "not set" }}.
+    Follows and passes need Dgraph and Cassandra, which are not wired up yet.
+  </p>
+{% endif %}
+
+<h2>Next launches</h2>
+<div class="scroll">
+  <table>
+    <thead><tr><th>Date (UTC)</th><th>Launch</th><th>Provider</th></tr></thead>
+    <tbody>
+    {% for l in next_launches %}
+      <tr>
+        <td>{{ l.net.strftime("%Y-%m-%d %H:%M") if l.net else "TBD" }}</td>
+        <td><a href="/launches/{{ l._id }}">{{ l.name }}</a></td>
+        <td>{{ l.provider.name if l.provider else "—" }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+<p style="margin-top:14px"><a href="/launches">All launches →</a></p>
+{% endblock %}

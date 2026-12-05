@@ -1,12 +1,6 @@
-"""Index fact sheets from tracked satellites and constellation catalog summaries.
-
-Satellite sheets combine MongoDB catalog fields with Cassandra figures (UC-32,
-SCRUM-43): current altitude, two-week altitude trend and the next pass over each
-demo observer. Without Cassandra, or without data for a satellite, those lines are
-left out.
+"""Build the Chroma fact sheets for satellites and constellations.
 
     python -m space_app.workers.fact_sheets --offline
-    python -m space_app.workers.fact_sheets --offline --no-cassandra
 """
 
 from __future__ import annotations
@@ -125,7 +119,7 @@ def main() -> None:
 
         try:
             session = cassandra.get_session(settings)
-        except Exception as exc:  # UC-32 2a: the sheets leave the Cassandra lines out
+        except Exception as exc:
             print(f"Cassandra not reachable ({type(exc).__name__}); sheets use MongoDB only")
     try:
         print(json.dumps(run(

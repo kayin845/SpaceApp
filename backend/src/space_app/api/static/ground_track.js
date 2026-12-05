@@ -1,9 +1,5 @@
-// FR-19 ground track: the last 24 h as a solid line, the next 24 h dashed, and a
-// marker at the current position. Colours come from the CSS tokens.
-//
-// A track that crosses the antimeridian (longitude jumping from +180 to -180) is
-// split there, with an interpolated point on each edge; drawn as one line it would
-// cut horizontally across the whole map at every crossing.
+// Ground track: last 24 h solid, next 24 h dashed, marker at the current position.
+// Split at the antimeridian, otherwise the line cuts across the whole map.
 (function () {
   const data = JSON.parse(document.getElementById("track-data").textContent);
   const css = getComputedStyle(document.documentElement);

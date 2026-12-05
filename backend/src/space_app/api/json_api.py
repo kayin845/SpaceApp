@@ -1,5 +1,4 @@
-"""JSON endpoints. The proposal makes the gateway the only reader of the databases,
-so the pages and any other client go through the same functions."""
+"""JSON endpoints under /api."""
 
 from __future__ import annotations
 
@@ -175,7 +174,7 @@ def users(db: Database = Depends(get_database)) -> list[dict]:
 
 @router.get("/users/{username}/follows")
 def user_follows(username: str, db: Database = Depends(get_database)) -> dict:
-    """FR-23: the satellites a demo user follows, read from Dgraph."""
+    """Satellites a demo user follows, from Dgraph."""
     import grpc
     from pydgraph.errors import ConnectionError as DgraphConnectionError
 

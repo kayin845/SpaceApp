@@ -1,7 +1,4 @@
-"""The only place that talks to external APIs.
-
-Every response is saved to data/snapshots/<source>/<name>.json. A fresh enough snapshot is reused
-"""
+"""The only place that calls external APIs. Responses are saved under data/snapshots and reused while fresh."""
 
 from __future__ import annotations
 

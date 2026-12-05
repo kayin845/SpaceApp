@@ -1,5 +1,4 @@
-{# FR-18 position tiles. Refreshed every minute by HTMX; the server only shows the
-   prediction for the current UTC minute ("Position not available" otherwise). #}
+{# Position tiles, refreshed every minute by HTMX. #}
 <div id="position" hx-get="/satellites/{{ satellite._id | urlencode }}/position"
      hx-trigger="every 60s" hx-swap="outerHTML" aria-live="polite">
 {% if position %}

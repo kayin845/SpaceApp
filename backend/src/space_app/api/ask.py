@@ -1,4 +1,4 @@
-"""Ask page and JSON gateway routes."""
+"""Ask page and JSON routes."""
 
 from dataclasses import asdict
 from typing import Annotated, Literal

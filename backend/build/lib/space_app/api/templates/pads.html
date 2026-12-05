@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block title %}Launch pads · Space App{% endblock %}
+{% block head %}
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+{% endblock %}
+{% block content %}
+<h1>Launch pads near a point</h1>
+<p class="sub">Measured on the globe with a 2dsphere index, nearest first.</p>
+
+<form class="filters" method="get" action="/pads">
+  <div class="field">
+    <label for="lat">Latitude</label>
+    <input type="number" id="lat" name="lat" step="any" min="-90" max="90" value="{{ centre.lat }}">
+  </div>
+  <div class="field">
+    <label for="lon">Longitude</label>
+    <input type="number" id="lon" name="lon" step="any" min="-180" max="180" value="{{ centre.lon }}">
+  </div>
+  <div class="field">
+    <label for="radius_km">Radius (km)</label>
+    <input type="number" id="radius_km" name="radius_km" step="any" min="1" value="{{ centre.radius_km }}">
+  </div>
+  <button class="go" type="submit">Search</button>
+  <a href="/pads?lat=28.5&lon=-80.6&radius_km=500" class="muted">Cape Canaveral</a>
+</form>
+
+{% if message %}
+  <p class="empty">{{ message }}</p>
+{% else %}
+  <div id="map" aria-label="Map of the launch pads found"></div>
+
+  <h2>{{ pads | length }} pads within {{ centre.radius_km }} km</h2>
+  {% if pads %}
+    <div class="scroll">
+      <table>
+        <thead>
+          <tr><th class="num">Distance</th><th>Pad</th><th>Place</th><th class="num">Past launches</th></tr>
+        </thead>
+        <tbody>
+        {% for p in pads %}
+          <tr>
+            <td class="num">{{ p.distance_km }} km</td>
+            <td>{{ p.name }}</td>
+            <td>{{ p.location_name or "—" }}</td>
+            <td class="num">{{ p.past_launches }}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <p class="empty">No launch pads lie within that radius.</p>
+  {% endif %}
+
+  <script id="pad-data" type="application/json">
+    {{ {"centre": centre, "pads": pads_json} | tojson }}
+  </script>
+  <script src="/static/pads_map.js"></script>
+{% endif %}
+{% endblock %}

@@ -1,4 +1,4 @@
-// FR-30: draw graph results (neighbours or a shortest path) with Cytoscape.js.
+// Graph results (neighbours or a path) drawn with Cytoscape.js.
 (function () {
   "use strict";
 
@@ -30,7 +30,7 @@
 
   function layout() {
     if (data.layout === "path") {
-      // Keep the API's traversal order: left to right.
+      // keep the API's path order, left to right
       return {
         name: "preset",
         positions: (node) => ({ x: node.data("order") * 210, y: 0 }),

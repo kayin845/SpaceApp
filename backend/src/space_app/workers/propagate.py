@@ -1,41 +1,6 @@
-"""Propagation job: minute positions and observer passes into Cassandra (UC-17, UC-24).
+"""Compute minute positions and passes with SGP4 and write them to Cassandra.
 
-    python -m space_app.workers.propagate                    # scheduled refresh: next 24 h
-    python -m space_app.workers.propagate --initial          # also the last 24 h (as the seed)
-    python -m space_app.workers.propagate --norad 25544 -v   # just the ISS
-    python -m space_app.workers.propagate --limit 50         # first 50, for development
-
-Workflow:
-  1. Read the tracked set from MongoDB (satellites with tracked = true, not decayed).
-  2. For each satellite, read its newest element set from Cassandra
-     (orbital_elements_by_satellite_month, month taken from MongoDB's
-     latest_elements_epoch).
-  3. SGP4 (through skyfield) for every minute from now - hours_back to
-     now + TRACK_HOURS_AHEAD; write the rows to positions_by_satellite_day (14-day
-     TTL), with the source epoch and generated_at.
-  4. Passes above MIN_ELEVATION_DEG over each observer (users.observer_id and
-     users.settings.observer in MongoDB; the .env observer if none) for the next
-     TRACK_HOURS_AHEAD hours: rise, highest point and set, into
-     observations_by_observer_day; superseded predictions of the same satellites
-     are deleted.
-
-The seed (and --initial) also computes the past TRACK_HOURS_BACK hours of positions
-and passes, so the "last 24 h" of the ground track and today's passes exist right
-after a fresh seed (FR-07, FR-24, UC-17 step 4).
-A scheduled refresh computes the next 24 hours and, with --incremental, writes only
-the minutes after the last stored one when the element set has not changed;
-retained rows give the past. A satellite without an element set, or whose elements
-SGP4 rejects, is skipped and logged (UC-17 3a, 4a).
-
-Speed (the rows written are the same as a one-row-at-a-time job would write):
-  * SGP4 and the pass search run in PROPAGATE_WORKERS processes; the main process
-    only reads element sets and sends writes.
-  * Minute rows go out as unlogged batches of one (norad_id, day) partition,
-    POSITION_BATCH_ROWS rows each, sent asynchronously with a bounded window, so
-    Cassandra writes while the next satellite is computed.
-  * Passes: the observer's elevation is computed for the whole minute grid with
-    NumPy, and skyfield's exact find_events runs only on the short windows where the
-    satellite comes within PASS_MARGIN_DEG of the minimum elevation.
+    python -m space_app.workers.propagate [--initial] [--incremental] [--norad 25544] [--limit 50]
 """
 
 from __future__ import annotations
@@ -58,14 +23,11 @@ from ..config import Settings
 log = logging.getLogger("propagate")
 
 RISE, CULMINATE, SET = 0, 1, 2  # skyfield find_events codes
-# A pass is searched exactly only where the minute samples come within this margin of
-# the minimum elevation. Near the horizon a satellite's elevation changes far less
-# than 3 degrees per minute, so a pass cannot fall between two samples unseen.
+# near the horizon elevation changes < 3 deg/min, so no pass hides between samples
 PASS_MARGIN_DEG = 3.0
 PASS_PAD = timedelta(minutes=3)
 
 
-# ---------------------------------------------------------------- pure helpers (no skyfield)
 def floor_minute(t: datetime) -> datetime:
     return t.astimezone(timezone.utc).replace(second=0, microsecond=0)
 
@@ -101,8 +63,7 @@ def runs_of_true(mask: Sequence[bool]) -> list[tuple[int, int]]:
 def pass_windows(
     near: Sequence[bool], grid: Sequence[datetime], pad: timedelta = PASS_PAD
 ) -> list[tuple[datetime, datetime]]:
-    """Search windows around the minutes flagged `near`, padded, clipped to the grid
-    and merged where they touch."""
+    """Padded search windows around the flagged minutes, merged where they touch."""
     windows: list[list[datetime]] = []
     for i, j in runs_of_true(near):
         start, end = max(grid[0], grid[i] - pad), min(grid[-1], grid[j] + pad)
@@ -114,12 +75,7 @@ def pass_windows(
 
 
 def group_events(times: Sequence[datetime], codes: Sequence[int]) -> list[PassEvents]:
-    """Turn skyfield's flat event list into complete passes.
-
-    A pass is rise, one or more culminations, set. Events before the first rise
-    (a pass already in progress at the window start) and a rise without its set
-    (cut off by the window end) are dropped: a row needs all three times.
-    """
+    """Turn skyfield's event list into complete passes. Partial passes are dropped."""
     passes, rise, culms = [], None, []
     for t, code in zip(times, codes):
         if code == RISE:
@@ -133,9 +89,8 @@ def group_events(times: Sequence[datetime], codes: Sequence[int]) -> list[PassEv
     return passes
 
 
-# ---------------------------------------------------------------- MongoDB side
 def load_tracked(db, norad_ids: Iterable[int] | None = None, limit: int | None = None) -> list[dict]:
-    """The tracked set: tracked and not decayed (decay_date is absent when None)."""
+    """Tracked satellites that haven't decayed."""
     query: dict = {"tracked": True, "decay_date": None}
     if norad_ids:
         query["norad_id"] = {"$in": list(norad_ids)}
@@ -148,11 +103,7 @@ def load_tracked(db, norad_ids: Iterable[int] | None = None, limit: int | None =
 
 
 def load_observers(db, settings: Settings) -> list[dict]:
-    """One entry per distinct users.observer_id, located by users.settings.observer.
-
-    The observer location therefore lives only in MongoDB; Cassandra's observer_id
-    is the same string. Falls back to the .env observer when no user has one.
-    """
+    """One entry per distinct users.observer_id, or the .env observer."""
     observers: dict[str, dict] = {}
     for u in db.users.find(
         {"observer_id": {"$type": "string"}}, {"observer_id": 1, "settings.observer": 1}
@@ -175,7 +126,6 @@ def load_observers(db, settings: Settings) -> list[dict]:
     return list(observers.values())
 
 
-# ---------------------------------------------------------------- skyfield side
 def build_satellite(element_row: dict, ts):
     """SGP4 model from the raw GP record kept in the omm column."""
     from sgp4 import omm
@@ -206,15 +156,15 @@ def propagate_positions(sat, ts, grid: list[datetime], t_grid=None) -> dict | No
 
 
 def exact_passes(sat, observer, ts, start: datetime, end: datetime, min_elev: float) -> list[dict]:
-    """skyfield's find_events over [start, end]: complete passes with exact times."""
+    """Skyfield's find_events over [start, end]: complete passes with exact times."""
     t_events, codes = sat.find_events(
         observer, ts.from_datetime(start), ts.from_datetime(end), altitude_degrees=min_elev
     )
-    # whole seconds: the same instant is then the same primary key on every run
+    # whole seconds so the primary key is the same on every run
     times = [t.utc_datetime().replace(microsecond=0) for t in t_events]
     passes = []
     for p in group_events(times, list(codes)):
-        # several culminations are possible on a long pass; keep the highest
+        # long passes can have several culminations, keep the highest
         best_t, best_elev = None, -math.inf
         for c in p.culminations:
             elev = float((sat - observer).at(ts.from_datetime(c)).altaz()[0].degrees)
@@ -228,8 +178,7 @@ def exact_passes(sat, observer, ts, start: datetime, end: datetime, min_elev: fl
 
 
 def compute_passes(sat, observer, ts, grid: list[datetime], t_grid, min_elev: float) -> list[dict]:
-    """Passes over the grid's span: NumPy elevation at every minute picks the windows,
-    find_events gives the exact times inside them."""
+    """Find candidate windows with NumPy, then exact times with find_events."""
     elev = (sat - observer).at(t_grid).altaz()[0].degrees
     near = elev > (min_elev - PASS_MARGIN_DEG)
     found: dict[datetime, dict] = {}
@@ -239,14 +188,13 @@ def compute_passes(sat, observer, ts, grid: list[datetime], t_grid, min_elev: fl
     return [found[k] for k in sorted(found)]
 
 
-# ---------------------------------------------------------------- worker processes
-_W: dict = {}  # per-process state: timescale, grid, observers
+_W: dict = {}
 
 
 def _init_worker(grid: list[datetime], observers_spec: list[tuple], min_elev: float) -> None:
     from skyfield.api import load, wgs84
 
-    ts = load.timescale()  # built-in leap-second and Delta T tables, no download
+    ts = load.timescale()  # bundled leap-second tables, no download
     _W.update(
         ts=ts, grid=grid, t_grid=ts.from_datetimes(grid), min_elev=min_elev,
         observers=[(oid, wgs84.latlon(lat, lon, elevation_m=alt))
@@ -262,7 +210,7 @@ def _compute(job: tuple) -> tuple:
     try:
         sat = build_satellite({"omm": omm}, _W["ts"])
         pos = propagate_positions(sat, _W["ts"], _W["grid"], _W["t_grid"])
-    except Exception as exc:  # malformed OMM, SGP4 init errors
+    except Exception as exc:
         return norad, None, f"{type(exc).__name__}: {exc}", {}
     if pos is None:
         return norad, None, "SGP4 error", {}
@@ -274,7 +222,7 @@ def _compute(job: tuple) -> tuple:
     for oid, observer in _W["observers"]:
         try:
             passes[oid] = compute_passes(sat, observer, _W["ts"], _W["grid"], _W["t_grid"], _W["min_elev"])
-        except Exception as exc:  # positions are still good
+        except Exception as exc:
             log.warning("NORAD %s: pass search failed for %s: %s", norad, oid, exc)
     return norad, arrays, None, passes
 
@@ -286,7 +234,7 @@ def _results(jobs: list[tuple], workers: int, init_args: tuple):
         for job in jobs:
             yield _compute(job)
         return
-    # spawn: the parent holds Cassandra and MongoDB driver threads, which fork would copy
+    # spawn, not fork: the parent holds driver threads
     ctx = multiprocessing.get_context("spawn")
     with ProcessPoolExecutor(max_workers=workers, mp_context=ctx,
                              initializer=_init_worker, initargs=init_args) as pool:
@@ -294,8 +242,7 @@ def _results(jobs: list[tuple], workers: int, init_args: tuple):
 
 
 def _first_new_index(session, norad: int, grid: list[datetime], epoch: datetime) -> int:
-    """Incremental mode: index of the first minute to write. Minutes up to the last
-    stored one are kept when they came from the same element set; otherwise 0."""
+    """Incremental mode: first minute to write (0 if the element set changed)."""
     from ..stores import cassandra
 
     last = None
@@ -311,7 +258,6 @@ def _first_new_index(session, norad: int, grid: list[datetime], epoch: datetime)
     return len(grid)
 
 
-# ---------------------------------------------------------------- the job
 def run(
     settings: Settings,
     db,
@@ -328,7 +274,6 @@ def run(
     from ..stores import cassandra
 
     now = floor_minute(now or datetime.now(timezone.utc))
-    # when this computation ran (millisecond precision, as Cassandra stores it)
     wall = datetime.now(timezone.utc)
     generated_at = wall.replace(microsecond=wall.microsecond // 1000 * 1000)
     hours_back = settings.track_hours_back if hours_back is None else hours_back
@@ -336,9 +281,7 @@ def run(
     workers = settings.propagate_workers if workers is None else workers
     grid = time_grid(now, hours_back, hours_ahead)
     days = [t.date() for t in grid]
-    # Passes cover the same window as the positions: on the seed the past hours too,
-    # so today's partition has rise/culminate/set rows whatever the seed time (FR-24);
-    # the home page shows only those still to come.
+    # passes cover the same window as positions, so today's partition is complete
     pass_start, pass_end = grid[0], grid[-1]
     concurrency = settings.cassandra_write_concurrency
 
@@ -363,7 +306,6 @@ def run(
     )
     started = time.monotonic()
 
-    # newest element set of each satellite (one partition read each)
     jobs, meta = [], {}
     for s in tracked:
         norad = s["norad_id"]
@@ -400,7 +342,7 @@ def run(
             for p in found:
                 pass_rows[oid].append({
                     "observer_id": oid, "day": p["rise_ts"].date(), "norad_id": norad,
-                    "sat_name": name,  # copy of satellites.name
+                    "sat_name": name,
                     "generated_at": generated_at, **p,
                 })
         if observers_spec:

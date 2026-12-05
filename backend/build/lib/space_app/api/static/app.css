@@ -1,0 +1,146 @@
+/* Tokens. Light is defined on :root; only these values are redefined for dark,
+   once for the OS setting and once for an explicit data-theme stamp. */
+:root {
+  color-scheme: light;
+  --plane:          #f9f9f7;
+  --surface:        #fcfcfb;
+  --ink:            #0b0b0b;
+  --ink-2:          #52514e;
+  --muted:          #898781;
+  --grid:           #e1e0d9;
+  --axis:           #c3c2b7;
+  --series-1:       #2a78d6;
+  --border:         rgba(11, 11, 11, 0.10);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --plane:    #0d0d0d;
+    --surface:  #1a1a19;
+    --ink:      #ffffff;
+    --ink-2:    #c3c2b7;
+    --muted:    #898781;
+    --grid:     #2c2c2a;
+    --axis:     #383835;
+    --series-1: #3987e5;
+    --border:   rgba(255, 255, 255, 0.10);
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --plane:    #0d0d0d;
+  --surface:  #1a1a19;
+  --ink:      #ffffff;
+  --ink-2:    #c3c2b7;
+  --muted:    #898781;
+  --grid:     #2c2c2a;
+  --axis:     #383835;
+  --series-1: #3987e5;
+  --border:   rgba(255, 255, 255, 0.10);
+}
+
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--plane);
+  color: var(--ink);
+  font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+a { color: var(--series-1); text-decoration: none; }
+a:hover { text-decoration: underline; }
+.muted { color: var(--muted); }
+
+/* ---------------------------------------------------------------- chrome */
+.topbar {
+  display: flex; align-items: center; gap: 24px;
+  padding: 12px 20px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+.brand { font-weight: 600; color: var(--ink); }
+.topbar nav { display: flex; gap: 16px; margin-right: auto; }
+.who { display: flex; align-items: center; gap: 10px; }
+.signed-in { font-weight: 600; }
+button.link {
+  background: none; border: 0; padding: 0;
+  color: var(--series-1); cursor: pointer; font: inherit;
+}
+main { max-width: 1100px; margin: 0 auto; padding: 24px 20px 48px; }
+footer { max-width: 1100px; margin: 0 auto; padding: 0 20px 32px; }
+h1 { font-size: 22px; margin: 0 0 4px; }
+h2 { font-size: 16px; margin: 28px 0 10px; }
+.sub { color: var(--ink-2); margin: 0 0 20px; }
+
+/* ---------------------------------------------------------------- cards */
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 16px 18px;
+}
+.pending {
+  background: var(--surface);
+  border: 1px dashed var(--axis);
+  border-radius: 8px;
+  padding: 14px 16px;
+  color: var(--muted);
+}
+
+/* Stat tiles: a handful of headline numbers is a KPI row, not a chart. */
+.tiles { display: flex; flex-wrap: wrap; gap: 12px; margin: 0 0 8px; }
+.tile {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px 16px;
+  min-width: 132px;
+}
+.tile .value { font-size: 26px; font-weight: 600; }
+.tile .label { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+
+/* ---------------------------------------------------------------- tables */
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--grid); }
+th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+tbody tr:hover { background: var(--plane); }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+.empty { color: var(--muted); padding: 16px 0; }
+
+/* ---------------------------------------------------------------- filters */
+.filters {
+  display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end;
+  margin: 0 0 16px; padding: 14px 16px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.field { display: flex; flex-direction: column; gap: 4px; }
+.field label { font-size: 12px; color: var(--muted); }
+select, input[type="text"], input[type="number"] {
+  background: var(--plane); color: var(--ink);
+  border: 1px solid var(--axis); border-radius: 6px;
+  padding: 6px 8px; font: inherit; min-width: 150px;
+}
+button.go {
+  background: var(--series-1); color: #fff;
+  border: 0; border-radius: 6px; padding: 7px 14px;
+  font: inherit; cursor: pointer;
+}
+.pager { display: flex; gap: 12px; align-items: center; margin-top: 14px; }
+
+/* ---------------------------------------------------------------- detail */
+dl.kv { display: grid; grid-template-columns: 160px 1fr; gap: 6px 16px; margin: 0; }
+dl.kv dt { color: var(--muted); }
+dl.kv dd { margin: 0; }
+.prose { max-width: 70ch; color: var(--ink-2); }
+.badge {
+  display: inline-block; padding: 1px 8px; border-radius: 999px;
+  border: 1px solid var(--axis); font-size: 12px; color: var(--ink-2);
+}
+
+/* ---------------------------------------------------------------- map & chart */
+#map { height: 420px; border-radius: 8px; border: 1px solid var(--border); }
+.chart-wrap { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 16px; }
+.chart-box { position: relative; height: 340px; }

@@ -40,10 +40,10 @@ def _diagram_node(node: dict, **extra) -> dict:
 
 
 def neighbour_diagram(entity: dict, groups: list[dict]) -> dict:
-    """FR-30: the focus entity and its direct connections, edges in their stored direction."""
+    """Focus entity and its direct connections."""
     nodes = {entity["xid"]: _diagram_node(entity, focus=True)}
     edges, seen = [], {entity["xid"]}
-    # Smallest groups first, so a cap never hides a rare relationship (e.g. the operator).
+    # smallest groups first so the cap doesn't hide rare relations
     for group in sorted(groups, key=lambda g: len(g["nodes"])):
         for node in group["nodes"]:
             seen.add(node["xid"])
@@ -61,7 +61,7 @@ def neighbour_diagram(entity: dict, groups: list[dict]) -> dict:
 
 
 def path_diagram(path: dict) -> dict:
-    """FR-30: the shortest path in traversal order; each edge keeps its stored direction."""
+    """Shortest path in order; edges keep their stored direction."""
     nodes = [_diagram_node(node, order=index) for index, node in enumerate(path["nodes"])]
     edges = []
     for edge in path["edges"]:

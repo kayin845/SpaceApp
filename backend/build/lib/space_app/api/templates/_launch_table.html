@@ -1,0 +1,39 @@
+{% if result["items"] %}
+  <p class="muted">{{ result.total }} launches · page {{ result.page }} of {{ result.pages }}</p>
+  <div class="scroll">
+    <table>
+      <thead>
+        <tr>
+          <th>Date (UTC)</th><th>Launch</th><th>Provider</th><th>Rocket</th><th>Orbit</th><th>Status</th>
+        </tr>
+      </thead>
+      <tbody>
+      {% for l in result["items"] %}
+        <tr>
+          <td>{{ l.net.strftime("%Y-%m-%d %H:%M") if l.net else "TBD" }}</td>
+          <td><a href="/launches/{{ l._id }}">{{ l.name }}</a></td>
+          <td>
+            {% if l.provider %}<a href="/agencies/{{ l.provider._id }}">{{ l.provider.name }}</a>{% else %}—{% endif %}
+          </td>
+          <td>{{ l.rocket.name if l.rocket else "—" }}</td>
+          <td>{{ l.mission.orbit if l.mission and l.mission.orbit else "—" }}</td>
+          <td><span class="badge">{{ l.status or "—" }}</span></td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <div class="pager">
+    {% set q = "&provider=" ~ (selected.provider or "") ~ "&orbit=" ~ (selected.orbit or "") %}
+    {% if result.page > 1 %}
+      <a hx-get="/launches?page={{ result.page - 1 }}{{ q }}" hx-target="#launch-table"
+         hx-push-url="true" href="/launches?page={{ result.page - 1 }}{{ q }}">← previous</a>
+    {% endif %}
+    {% if result.page < result.pages %}
+      <a hx-get="/launches?page={{ result.page + 1 }}{{ q }}" hx-target="#launch-table"
+         hx-push-url="true" href="/launches?page={{ result.page + 1 }}{{ q }}">next →</a>
+    {% endif %}
+  </div>
+{% else %}
+  <p class="empty">No launches match the current filters.</p>
+{% endif %}

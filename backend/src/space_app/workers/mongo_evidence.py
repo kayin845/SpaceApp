@@ -1,10 +1,6 @@
-"""Execution-plan and aggregation evidence for the MongoDB catalog (SCRUM-69, FR-13).
+"""explain() output and pipeline results for the main catalog queries.
 
     python -m space_app.workers.mongo_evidence --out evidence/mongo_explain.json
-
-Runs the principal catalog queries with explain("executionStats") on the seeded
-dataset, compares the compound indexes with the single-field indexes they replaced
-(temporarily recreated, then dropped), and records the real output of P1-P6.
 """
 
 from __future__ import annotations
@@ -23,7 +19,6 @@ from ..stores import mongo, pipelines
 from .schema_evidence import git_commit
 
 CAPE_CANAVERAL = (-80.6, 28.5)
-# The single-field indexes the compound ones replaced, recreated only for the comparison.
 COMPARISON_INDEXES = (
     ("launches", [("provider._id", ASCENDING)], {"name": "evidence_provider_single"}),
     ("launches", [("mission.orbit", ASCENDING)], {"name": "evidence_orbit_single"}),
@@ -55,7 +50,7 @@ def _stages(plan: Any) -> str:
 def summarize(explain: dict) -> dict:
     """Pull the winning plan and execution counters out of find or aggregate explain output."""
     winning = next((n["winningPlan"] for n in _walk(explain) if "winningPlan" in n), {})
-    winning = winning.get("queryPlan", winning)  # SBE wraps the classic shape
+    winning = winning.get("queryPlan", winning)  # SBE wraps the classic plan
     stats = next((n["executionStats"] for n in _walk(explain) if "executionStats" in n), {})
     indexes = sorted({n["indexName"] for n in _walk(winning) if "indexName" in n})
     return {

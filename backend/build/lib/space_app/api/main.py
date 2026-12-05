@@ -1,0 +1,59 @@
+"""The API gateway: the only component that reads the databases.
+
+    uvicorn space_app.api.main:app --reload
+
+Serves server-rendered pages under / and the same data as JSON under /api.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from fastapi import FastAPI, Request
+from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+
+from ..queries.catalog import ValidationError
+from . import json_api, pages
+
+HERE = Path(__file__).parent
+templates = Jinja2Templates(directory=str(HERE / "templates"))
+
+
+def create_app() -> FastAPI:
+    app = FastAPI(
+        title="Space App",
+        description="Orbital-tracking catalog. MongoDB is the catalog of record.",
+        version="0.1.0",
+    )
+    app.mount("/static", StaticFiles(directory=str(HERE / "static")), name="static")
+    app.include_router(pages.router)
+    app.include_router(json_api.router)
+
+    @app.exception_handler(ValidationError)
+    async def _invalid_input(request: Request, exc: ValidationError):
+        """Rejected input is a 400, rendered as a page or as JSON."""
+        if request.url.path.startswith("/api"):
+            return JSONResponse({"detail": str(exc)}, status_code=400)
+        return templates.TemplateResponse(
+            request, "message.html", {"title": "That request is not valid",
+                                      "message": str(exc), "user": None},
+            status_code=400,
+        )
+
+    @app.exception_handler(404)
+    async def _not_found(request: Request, exc):
+        if request.url.path.startswith("/api"):
+            return JSONResponse({"detail": "not found"}, status_code=404)
+        return templates.TemplateResponse(
+            request, "message.html", {"title": "Not found",
+                                      "message": "That page does not exist.",
+                                      "user": None},
+            status_code=404,
+        )
+
+    return app
+
+
+app = create_app()
